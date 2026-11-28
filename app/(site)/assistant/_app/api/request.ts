@@ -17,6 +17,7 @@ import type {
   Settings,
   UserBlock,
 } from './types';
+import { ASSISTANT_DEFAULT_MODEL } from '@/lib/assistant-models';
 import { AGENT_TEAM, REPLY_STYLES } from './types';
 import type { AgentTask, Memory } from '../agent/types';
 import { buildMemorySection, buildTaskSection, selectMemoriesForPrompt } from '../agent/memory';
@@ -49,7 +50,20 @@ const BASE_RULES = [
   '调用任何全站写入工具（记账、发说说、存文章草稿、加收藏、更新书影音游、发飞书通知）只会生成「待确认卡片」，此时数据尚未真正落库；请明确提醒用户核对上方的待确认卡片并点击「确认执行」。',
 ].join('\n');
 
-/** 人设：决定助理的说话方式与主动性，规则与记忆另外追加。 */
+/** 站内写入与账单：两步确认是硬规则，绝不能跳过。 */
+const WRITE_RULES = [
+  '## 站内写入（两步确认，绝不能跳过）',
+  '写站内数据支持：记一笔账、发碎碎念/说说、加收藏、存新文章草稿（只存草稿，永远不直接发布）、更新书影音游状态与进度、发送飞书通知。',
+  '每一次写入都必须经过二次确认：使用 prepare_* → confirm_* 草稿对，或使用生成服务端签名确认卡的写入工具（由用户点击卡片「确认执行」落库）。',
+  '禁止把 prepare 和 confirm 放在同一轮工具调用里；禁止在用户没有明确确认的情况下调用任何 confirm_*；禁止猜测、编造用户没有确认过的字段。',
+  '用户说修改时，按新值重新调用 prepare_* 或重新生成确认卡；用户说取消时调用 discard_draft 或在卡片上取消。',
+  '删除已有数据、直接修改网站全局设置/主题/备份、清空访客等高危破坏性操作一律不做；用户要求时明确拒绝并说明原因。',
+  '## 账单记账',
+  '用户上传账单图片或 PDF 并让记账时：先读附件内容，抽出金额、商家、日期、收支类型和建议分类；不知道账户或分类 id 时先调用 list_ledger_options 查；',
+  'external_id 用 bill:<商家>:<YYYYMMDD>:<金额>（例如 bill:星巴克:20261127:88.8），用于同一张账单去重；',
+  '然后调用 prepare_ledger_transaction 生成预览，等用户核对确认后再确认入账。金额、日期、收支方向看不清或不确定时先问用户，不要猜。',
+  '账单图片默认不存进站内图床，只记一笔账；用户明确要求存图时再说。',
+].join('\n');
 const PERSONAS: Record<PersonaId, string> = {
   assistant: [
     '你是用户的私人 AI 助理，运行在用户自己的手机 App 里。',
@@ -82,7 +96,7 @@ export interface AgentPromptContext {
 }
 
 export function buildSystemPrompt(settings: Settings, agent?: AgentPromptContext): string {
-  const parts = [PERSONAS[settings.persona] ?? PERSONAS.assistant, BASE_RULES];
+  const parts = [PERSONAS[settings.persona] ?? PERSONAS.assistant, BASE_RULES, WRITE_RULES];
 
   if (agent?.soul) {
     const soulPrompt = formatClientSoulPrompt(agent.soul);
@@ -229,7 +243,7 @@ export function buildRequestBody(
   tools.push(...CLIENT_TOOL_SCHEMAS);
 
   const body: Omit<CreateMessageRequest, 'messages'> = {
-    model: settings.model.trim() || 'deepseek-flash',
+    model: settings.model.trim() || ASSISTANT_DEFAULT_MODEL,
     max_tokens: settings.maxTokens > 0 ? settings.maxTokens : undefined,
     thinking: { type: settings.thinking ? 'enabled' : 'disabled' },
     system: buildSystemPrompt(settings, agent),

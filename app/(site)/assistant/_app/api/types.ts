@@ -11,6 +11,7 @@
 export type MediaType = 'image/jpeg' | 'image/png' | 'image/gif' | 'image/webp';
 
 import type { ToolSchema } from '../agent/types';
+import { ASSISTANT_DEFAULT_MODEL } from '@/lib/assistant-models';
 
 export type PersonaId = 'assistant' | 'coach' | 'tutor' | 'writer';
 
@@ -187,7 +188,7 @@ export interface ToolUseBlock {
   id: string;
   name: string;
   input: Record<string, unknown>;
-  /** 本地执行结果，仅用于 UI 展示（含二次确认卡片 proposal 数据）；回传服务端前会被剥掉。 */
+  /** 本地执行结果，仅用于 UI 展示（含二次确认卡片 proposal / writePreview 数据）；回传服务端前会被剥掉。 */
   result?: { content: string; is_error?: boolean; data?: unknown };
 }
 
@@ -535,7 +536,7 @@ export const DEFAULT_SETTINGS: Settings = {
   welcomeMessage: '有什么可以帮你的？支持深度思考、联网检索与文档解析。',
   apiKey: '',
   baseUrl: 'https://api.deepseek.com',
-  model: 'deepseek-flash',
+  model: ASSISTANT_DEFAULT_MODEL,
   systemPrompt: '',
   thinking: true,
   effort: '',

@@ -203,6 +203,9 @@ export async function runStream(
       target.usage = result.usage;
       target.model = result.model ?? target.model;
       target.refused = result.stopReason === 'refusal';
+      if (result.fallbackNotice) {
+        deps.toast(result.fallbackNotice, 'info');
+      }
       usedTools = usedTools || result.usedTools;
       if (result.title && titleEnabled) {
         conv.title = result.title;
@@ -228,7 +231,7 @@ export async function runStream(
           calledToolNames.push(call.name);
         }
         const outcome = await deps.executeTool(call.name, call.input, ctx);
-        // 结果挂在调用块上：UI 直接展示（含 proposal 二次确认卡），历史回传时会剥掉这个字段
+        // 结果挂在调用块上：UI 直接展示（含 proposal / writePreview 二次确认卡），历史回传时会剥掉这个字段
         call.result = {
           content: outcome.content,
           is_error: !outcome.ok,
