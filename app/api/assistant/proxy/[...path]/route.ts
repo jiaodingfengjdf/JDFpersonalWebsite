@@ -1,7 +1,17 @@
 import { NextResponse } from "next/server";
 import { getAdminSession } from "@/server/auth/guard";
 import { assertSameOrigin } from "@/server/http/origin";
-import { loadAssistantRuntimeConfig } from "@/server/modules/assistant";
+import {
+  confirmServerTool,
+  executeServerTool,
+  getCloudState,
+  handleMuseProxyRequest,
+  listServerToolSchemas,
+  loadAssistantRuntimeConfig,
+  syncCloudState,
+} from "@/server/modules/assistant";
+import { handleMemosAdminAction } from "@/server/modules/market/memos";
+import { handleReportsAdminAction } from "@/server/modules/reports";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -73,6 +83,112 @@ async function handleProxy(
 
   const action = segments[0] ?? "";
   const rest = segments.slice(1);
+
+  if (action === "tools" && rest.length === 0) {
+    if (request.method === "GET") {
+      return NextResponse.json(
+        { tools: listServerToolSchemas() },
+        { status: 200, headers: NO_STORE },
+      );
+    }
+    if (request.method === "POST") {
+      let body: Record<string, unknown>;
+      try {
+        const parsed: unknown = await request.json();
+        body =
+          parsed && typeof parsed === "object" && !Array.isArray(parsed)
+            ? (parsed as Record<string, unknown>)
+            : {};
+      } catch {
+        return jsonError(400, "请求体不是合法 JSON", "bad_json");
+      }
+
+      if (body.mode === "confirm") {
+        const proposalToken =
+          typeof body.proposalToken === "string" ? body.proposalToken : "";
+        const confirmed = await confirmServerTool(proposalToken, admin);
+        return NextResponse.json(confirmed, { status: 200, headers: NO_STORE });
+      }
+
+      const name = typeof body.name === "string" ? body.name : "";
+      const input =
+        body.input && typeof body.input === "object" && !Array.isArray(body.input)
+          ? (body.input as Record<string, unknown>)
+          : {};
+      const executed = await executeServerTool(
+        { mode: "call", name, input },
+        admin,
+      );
+      return NextResponse.json(executed, { status: 200, headers: NO_STORE });
+    }
+    return jsonError(405, "不支持的请求方法", "method_not_allowed");
+  }
+
+  if (action === "sync" && rest.length === 0) {
+    if (request.method === "GET") {
+      const state = await getCloudState();
+      return NextResponse.json(state, { status: 200, headers: NO_STORE });
+    }
+    if (request.method === "POST") {
+      let body: Record<string, unknown>;
+      try {
+        const parsed: unknown = await request.json();
+        body =
+          parsed && typeof parsed === "object" && !Array.isArray(parsed)
+            ? (parsed as Record<string, unknown>)
+            : {};
+      } catch {
+        return jsonError(400, "请求体不是合法 JSON", "bad_json");
+      }
+      const synced = await syncCloudState(body);
+      return NextResponse.json(synced, { status: 200, headers: NO_STORE });
+    }
+    return jsonError(405, "不支持的请求方法", "method_not_allowed");
+  }
+
+  if (action === "muse" && rest.length === 0) {
+    if (request.method === "GET" || request.method === "POST") {
+      return handleMuseProxyRequest(request, admin);
+    }
+    return jsonError(405, "不支持的请求方法", "method_not_allowed");
+  }
+
+  if (action === "reports" && rest.length === 0) {
+    if (request.method !== "POST") {
+      return jsonError(405, "不支持的请求方法", "method_not_allowed");
+    }
+    let body: Record<string, unknown>;
+    try {
+      const parsed: unknown = await request.json();
+      body =
+        parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : {};
+    } catch {
+      return jsonError(400, "请求体不是合法 JSON", "bad_json");
+    }
+    const result = await handleReportsAdminAction(body);
+    return NextResponse.json(result, { status: 200, headers: NO_STORE });
+  }
+
+  if (action === "memos" && rest.length === 0) {
+    if (request.method !== "POST") {
+      return jsonError(405, "不支持的请求方法", "method_not_allowed");
+    }
+    let body: Record<string, unknown>;
+    try {
+      const parsed: unknown = await request.json();
+      body =
+        parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : {};
+    } catch {
+      return jsonError(400, "请求体不是合法 JSON", "bad_json");
+    }
+    const result = await handleMemosAdminAction(body);
+    return NextResponse.json(result, { status: 200, headers: NO_STORE });
+  }
+
   const runtime = await loadAssistantRuntimeConfig();
 
   const deepseekRoot = normalizeApiRoot(

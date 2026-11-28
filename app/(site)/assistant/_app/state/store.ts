@@ -15,10 +15,12 @@ import {
 import { kvGet, kvSet } from '../lib/idb';
 import {
   DEFAULT_SETTINGS,
+  type AssistantBlock,
   type Attachment,
   type Conversation,
   type Settings,
 } from '../api/types';
+import { fetchMuseDashboard, sendMuseFeedback, type MuseSoul } from '../api/muse';
 import { uid } from '../lib/uid';
 import { themeHost } from '../lib/themeHost';
 import type { AgentNote, AgentTask, Memory } from '../agent/types';
@@ -29,11 +31,18 @@ import { setSkillRegistry } from '../agent/skillRegistry';
 import { createTts } from './tts';
 import { createSend } from './send';
 import { createArchive } from './archive';
-import { AGENT_KEYS, createAgentStore, type SkillInput, type TaskPatch } from './agentStore';
+import {
+  AGENT_KEYS,
+  createAgentStore,
+  type AgentSyncDelta,
+  type SkillInput,
+  type TaskPatch,
+} from './agentStore';
 import {
   INDEX_KEY,
   convKey,
   createConversations,
+  indexItemOf,
   newConversation,
   type ConversationIndexItem,
 } from './conversations';
@@ -172,6 +181,8 @@ export interface AppState {
   tasks: AgentTask[];
   notes: AgentNote[];
   skills: Skill[];
+  /** Muse 自进化动态身份内核（仅站长态加载并注入系统提示词） */
+  museSoul: MuseSoul | null;
   /** 当前弹出的任务提醒 */
   reminder: ActiveReminder | null;
   toasts: ToastItem[];
@@ -296,6 +307,7 @@ function initialState(): AppState {
     tasks: [],
     notes: [],
     skills: [],
+    museSoul: null,
     reminder: null,
     toasts: [],
     streaming: false,
@@ -356,6 +368,455 @@ async function flushPersist(): Promise<void> {
 export async function flushNow(): Promise<void> {
   persistPending = true;
   await flushPersist();
+  if (hasPendingCloudDelta()) {
+    void flushCloudSync(true);
+  }
+}
+
+/* ---------------- 站长跨端云漫游同步（Turso LWW + 800ms 防抖） ---------------- */
+
+const CLOUD_SYNC_DEBOUNCE_MS = 800;
+
+interface CloudRemoteSnapshot {
+  conversations?: Conversation[];
+  memories?: Memory[];
+  tasks?: AgentTask[];
+  notes?: AgentNote[];
+  skills?: Skill[];
+  syncedAt?: number;
+}
+
+const pendingCloud = {
+  conversations: new Map<string, Conversation>(),
+  deletedConversationIds: new Set<string>(),
+  memories: new Map<string, Memory>(),
+  deletedMemoryIds: new Set<string>(),
+  tasks: new Map<string, AgentTask>(),
+  deletedTaskIds: new Set<string>(),
+  notes: new Map<string, AgentNote>(),
+  deletedNoteIds: new Set<string>(),
+  skills: new Map<string, Skill>(),
+  deletedSkillIds: new Set<string>(),
+};
+
+let cloudSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let cloudSyncInFlight = false;
+let cloudHydrating: Promise<void> | null = null;
+
+function hasPendingCloudDelta(): boolean {
+  return (
+    pendingCloud.conversations.size > 0 ||
+    pendingCloud.deletedConversationIds.size > 0 ||
+    pendingCloud.memories.size > 0 ||
+    pendingCloud.deletedMemoryIds.size > 0 ||
+    pendingCloud.tasks.size > 0 ||
+    pendingCloud.deletedTaskIds.size > 0 ||
+    pendingCloud.notes.size > 0 ||
+    pendingCloud.deletedNoteIds.size > 0 ||
+    pendingCloud.skills.size > 0 ||
+    pendingCloud.deletedSkillIds.size > 0
+  );
+}
+
+function scheduleCloudSync(): void {
+  if (!state.isAdmin || typeof fetch !== 'function') return;
+  if (cloudSyncTimer) clearTimeout(cloudSyncTimer);
+  cloudSyncTimer = setTimeout(() => {
+    cloudSyncTimer = null;
+    void flushCloudSync(false);
+  }, CLOUD_SYNC_DEBOUNCE_MS);
+}
+
+function queueCloudConversation(conv: Conversation): void {
+  if (!state.isAdmin) return;
+  if (conv.messages.length === 0 && !conv.titled) return;
+  pendingCloud.deletedConversationIds.delete(conv.id);
+  pendingCloud.conversations.set(conv.id, structuredClone(conv));
+  scheduleCloudSync();
+}
+
+function queueCloudConversationDelete(id: string): void {
+  if (!state.isAdmin) return;
+  pendingCloud.conversations.delete(id);
+  pendingCloud.deletedConversationIds.add(id);
+  scheduleCloudSync();
+}
+
+function queueCloudAgentDelta(delta: AgentSyncDelta): void {
+  if (!state.isAdmin) return;
+  for (const m of delta.memories ?? []) {
+    if (!m.id) continue;
+    pendingCloud.deletedMemoryIds.delete(m.id);
+    pendingCloud.memories.set(m.id, structuredClone(m));
+  }
+  for (const id of delta.deletedMemoryIds ?? []) {
+    pendingCloud.memories.delete(id);
+    pendingCloud.deletedMemoryIds.add(id);
+  }
+  for (const t of delta.tasks ?? []) {
+    if (!t.id) continue;
+    pendingCloud.deletedTaskIds.delete(t.id);
+    pendingCloud.tasks.set(t.id, structuredClone(t));
+  }
+  for (const id of delta.deletedTaskIds ?? []) {
+    pendingCloud.tasks.delete(id);
+    pendingCloud.deletedTaskIds.add(id);
+  }
+  for (const n of delta.notes ?? []) {
+    if (!n.id) continue;
+    pendingCloud.deletedNoteIds.delete(n.id);
+    pendingCloud.notes.set(n.id, structuredClone(n));
+  }
+  for (const id of delta.deletedNoteIds ?? []) {
+    pendingCloud.notes.delete(id);
+    pendingCloud.deletedNoteIds.add(id);
+  }
+  for (const s of delta.skills ?? []) {
+    if (!s.id) continue;
+    pendingCloud.deletedSkillIds.delete(s.id);
+    pendingCloud.skills.set(s.id, structuredClone(s));
+  }
+  for (const id of delta.deletedSkillIds ?? []) {
+    pendingCloud.skills.delete(id);
+    pendingCloud.deletedSkillIds.add(id);
+  }
+  scheduleCloudSync();
+}
+
+async function flushCloudSync(forceImmediate: boolean): Promise<void> {
+  if (!state.isAdmin || typeof fetch !== 'function' || !hasPendingCloudDelta()) return;
+  // 流式输出过程中延后推送，等本轮完整落地后再合并成单次 POST 写 Turso
+  if (state.streaming && !forceImmediate) {
+    scheduleCloudSync();
+    return;
+  }
+  if (cloudSyncInFlight) {
+    scheduleCloudSync();
+    return;
+  }
+
+  const payload = {
+    conversations: Array.from(pendingCloud.conversations.values()),
+    deletedConversationIds: Array.from(pendingCloud.deletedConversationIds),
+    memories: Array.from(pendingCloud.memories.values()),
+    deletedMemoryIds: Array.from(pendingCloud.deletedMemoryIds),
+    tasks: Array.from(pendingCloud.tasks.values()),
+    deletedTaskIds: Array.from(pendingCloud.deletedTaskIds),
+    notes: Array.from(pendingCloud.notes.values()),
+    deletedNoteIds: Array.from(pendingCloud.deletedNoteIds),
+    skills: Array.from(pendingCloud.skills.values()),
+    deletedSkillIds: Array.from(pendingCloud.deletedSkillIds),
+  };
+
+  pendingCloud.conversations.clear();
+  pendingCloud.deletedConversationIds.clear();
+  pendingCloud.memories.clear();
+  pendingCloud.deletedMemoryIds.clear();
+  pendingCloud.tasks.clear();
+  pendingCloud.deletedTaskIds.clear();
+  pendingCloud.notes.clear();
+  pendingCloud.deletedNoteIds.clear();
+  pendingCloud.skills.clear();
+  pendingCloud.deletedSkillIds.clear();
+
+  cloudSyncInFlight = true;
+  try {
+    await fetch('/api/assistant/proxy/sync', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      keepalive: forceImmediate,
+    });
+  } catch {
+    // 离线或瞬时故障不打断对话体验
+  } finally {
+    cloudSyncInFlight = false;
+    if (hasPendingCloudDelta()) scheduleCloudSync();
+  }
+}
+
+function mergeByUpdatedAt<T extends { id: string; updatedAt: number }>(
+  localList: T[],
+  remoteList: T[],
+): { merged: T[]; localToPush: T[] } {
+  const remoteMap = new Map(remoteList.map((item) => [item.id, item]));
+  const outMap = new Map<string, T>();
+  const localToPush: T[] = [];
+
+  for (const remote of remoteList) {
+    if (remote?.id) outMap.set(remote.id, remote);
+  }
+  for (const local of localList) {
+    if (!local?.id) continue;
+    const remote = remoteMap.get(local.id);
+    if (!remote) {
+      outMap.set(local.id, local);
+      localToPush.push(local);
+    } else if ((local.updatedAt ?? 0) > (remote.updatedAt ?? 0)) {
+      outMap.set(local.id, local);
+      localToPush.push(local);
+    }
+  }
+
+  const merged = Array.from(outMap.values()).sort(
+    (a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0),
+  );
+  return { merged, localToPush };
+}
+
+/**
+ * 站长初始化后异步拉取云端快照，按 updatedAt LWW 与本机 IndexedDB 双向合并；
+ * 若本机存在尚未上云的历史会话/记忆/任务/笔记/自定义技能，自动在首次同步时推送上云。
+ */
+async function hydrateFromCloud(): Promise<void> {
+  if (!state.isAdmin || state.settings.mockMode || typeof fetch !== 'function') return;
+  if (cloudHydrating) return cloudHydrating;
+
+  cloudHydrating = (async () => {
+    try {
+      const res = await fetch('/api/assistant/proxy/sync', {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      if (!res.ok || !state.isAdmin) return;
+      const remote = (await res.json()) as CloudRemoteSnapshot;
+
+      // 1. 收集本机已有非空白会话
+      const localConvs: Conversation[] = [];
+      const seenConvIds = new Set<string>();
+      for (const item of state.index) {
+        const conv = await kvGet<Conversation>(convKey(item.id));
+        if (conv && (conv.messages.length > 0 || conv.titled)) {
+          localConvs.push(conv);
+          seenConvIds.add(conv.id);
+        }
+      }
+      if (
+        state.conversation &&
+        !seenConvIds.has(state.conversation.id) &&
+        (state.conversation.messages.length > 0 || state.conversation.titled)
+      ) {
+        localConvs.push(state.conversation);
+      }
+
+      const remoteConvs = Array.isArray(remote.conversations) ? remote.conversations : [];
+      const convMerged = mergeByUpdatedAt(localConvs, remoteConvs);
+      for (const conv of convMerged.merged) {
+        await kvSet(convKey(conv.id), conv);
+      }
+      const nextIndex = convMerged.merged
+        .map(indexItemOf)
+        .sort((a, b) => b.updatedAt - a.updatedAt);
+      await kvSet(INDEX_KEY, nextIndex);
+
+      // 2. 合并记忆 / 任务 / 笔记 / 技能
+      const memMerged = mergeByUpdatedAt(
+        state.memories,
+        Array.isArray(remote.memories) ? remote.memories : [],
+      );
+      const taskMerged = mergeByUpdatedAt(
+        state.tasks,
+        Array.isArray(remote.tasks) ? remote.tasks : [],
+      );
+      const noteMerged = mergeByUpdatedAt(
+        state.notes,
+        Array.isArray(remote.notes) ? remote.notes : [],
+      );
+
+      const remoteSkills = Array.isArray(remote.skills) ? remote.skills : [];
+      const remoteSkillMap = new Map(remoteSkills.map((s) => [s.id, s]));
+      const mergedSkillMap = new Map<string, Skill>();
+      const skillsToPush: Skill[] = [];
+
+      for (const rs of remoteSkills) {
+        if (rs?.id) mergedSkillMap.set(rs.id, rs);
+      }
+      for (const ls of state.skills) {
+        if (!ls?.id) continue;
+        const rs = remoteSkillMap.get(ls.id);
+        const lTime = ls.updatedAt ?? ls.createdAt ?? 0;
+        const rTime = rs ? (rs.updatedAt ?? rs.createdAt ?? 0) : -1;
+        if (!rs) {
+          mergedSkillMap.set(ls.id, ls);
+          if (!ls.builtin || lTime > 0) skillsToPush.push(ls);
+        } else if (lTime > rTime) {
+          mergedSkillMap.set(ls.id, ls);
+          skillsToPush.push(ls);
+        }
+      }
+      for (const builtin of BUILTIN_SKILLS) {
+        if (!mergedSkillMap.has(builtin.id)) {
+          mergedSkillMap.set(builtin.id, builtin);
+        }
+      }
+      const mergedSkills = Array.from(mergedSkillMap.values());
+
+      await Promise.all([
+        kvSet(AGENT_KEYS.memories, memMerged.merged),
+        kvSet(AGENT_KEYS.tasks, taskMerged.merged),
+        kvSet(AGENT_KEYS.notes, noteMerged.merged),
+        kvSet(AGENT_KEYS.skills, mergedSkills),
+      ]);
+      setSkillRegistry(mergedSkills);
+
+      let nextConversation = state.conversation;
+      if (!state.streaming) {
+        const activeId = state.conversation?.id;
+        const updatedActive = activeId
+          ? convMerged.merged.find((c) => c.id === activeId)
+          : undefined;
+        if (updatedActive) {
+          nextConversation = updatedActive;
+        } else if (
+          (!state.conversation ||
+            (state.conversation.messages.length === 0 && !state.conversation.titled)) &&
+          convMerged.merged.length > 0
+        ) {
+          nextConversation = convMerged.merged[0];
+        }
+      }
+
+      setState({
+        index: nextIndex,
+        conversation: nextConversation,
+        memories: memMerged.merged,
+        tasks: taskMerged.merged,
+        notes: noteMerged.merged,
+        skills: mergedSkills,
+      });
+
+      // 3. 将本机独有或更新的数据增量推送上云
+      for (const conv of convMerged.localToPush) {
+        pendingCloud.conversations.set(conv.id, structuredClone(conv));
+      }
+      if (
+        convMerged.localToPush.length > 0 ||
+        memMerged.localToPush.length > 0 ||
+        taskMerged.localToPush.length > 0 ||
+        noteMerged.localToPush.length > 0 ||
+        skillsToPush.length > 0
+      ) {
+        queueCloudAgentDelta({
+          memories: memMerged.localToPush,
+          tasks: taskMerged.localToPush,
+          notes: noteMerged.localToPush,
+          skills: skillsToPush,
+        });
+      }
+    } catch {
+      // 网络波动静默降级为纯本机模式
+    }
+  })().finally(() => {
+    cloudHydrating = null;
+  });
+
+  return cloudHydrating;
+}
+
+export async function refreshCloudState(): Promise<void> {
+  await hydrateFromCloud();
+}
+
+async function hydrateMuseSoul(): Promise<void> {
+  if (!state.isAdmin || state.settings.mockMode) return;
+  const dashboard = await fetchMuseDashboard();
+  if (dashboard?.soul && state.isAdmin) {
+    setState({ museSoul: dashboard.soul });
+  }
+}
+
+export function setMuseSoul(soul: MuseSoul | null): void {
+  if (!state.isAdmin) return;
+  setState({ museSoul: soul });
+}
+
+/** 对某条助手回答提交 👍 / 👎 反馈，并异步写入 Muse 轨迹表。 */
+export async function rateAssistantMessage(
+  messageId: string,
+  feedback: -1 | 0 | 1,
+): Promise<void> {
+  const conv = state.conversation;
+  if (!conv || !messageId) return;
+
+  let trajectoryId = messageId;
+  let updated = false;
+  const nextMessages = conv.messages.map((msg) => {
+    if (msg.id !== messageId || msg.role !== 'assistant') return msg;
+    updated = true;
+    trajectoryId = msg.trajectoryId || msg.id;
+    return { ...msg, feedback };
+  });
+
+  if (!updated) return;
+
+  const nextConv: Conversation = {
+    ...conv,
+    updatedAt: Date.now(),
+    messages: nextMessages,
+  };
+  setState((s) => ({
+    conversation: nextConv,
+    streamRev: s.streamRev + 1,
+  }));
+  void persistConversation(nextConv);
+
+  if (state.isAdmin && !state.settings.mockMode) {
+    const ok = await sendMuseFeedback({
+      id: trajectoryId,
+      conversationId: nextConv.id,
+      feedback,
+    });
+    if (ok && feedback !== 0) {
+      toast(feedback > 0 ? '已记录正向反馈' : '已标记待改进，将在下次反思中复盘', 'info');
+    }
+  }
+}
+
+/** 更新会话中某条二次确认工具卡片的状态，并同步落盘与上云。 */
+export function resolveToolProposal(
+  toolUseId: string,
+  patch: {
+    status: 'confirmed' | 'cancelled' | 'error';
+    confirmedMessage?: string;
+    errorMessage?: string;
+  },
+): void {
+  const conv = state.conversation;
+  if (!conv || !toolUseId) return;
+  let mutated = false;
+
+  for (const msg of conv.messages) {
+    if (msg.role !== 'assistant') continue;
+    for (const block of msg.blocks as AssistantBlock[]) {
+      if (block.type === 'tool_use' && block.id === toolUseId && block.result) {
+        const prevData =
+          block.result.data && typeof block.result.data === 'object'
+            ? (block.result.data as Record<string, unknown>)
+            : {};
+        block.result = {
+          ...block.result,
+          data: {
+            ...prevData,
+            status: patch.status,
+            ...(patch.confirmedMessage ? { confirmedMessage: patch.confirmedMessage } : {}),
+            ...(patch.errorMessage ? { errorMessage: patch.errorMessage } : {}),
+            ...(patch.status === 'confirmed' ? { confirmedAt: Date.now() } : {}),
+          },
+        };
+        mutated = true;
+      }
+    }
+  }
+
+  if (mutated) {
+    setState((s) => ({
+      conversation: { ...conv },
+      streamRev: s.streamRev + 1,
+    }));
+    void persistConversation(conv);
+  }
 }
 
 function subscribe(listener: () => void): () => void {
@@ -478,6 +939,7 @@ export async function refreshAuthSession(): Promise<AssistantAuthSnapshot> {
       imageApiKeyConfigured: publicConfig.imageConfigured,
       apiKeyMask: '',
       imageApiKeyMask: '',
+      museSoul: null,
       settingsSaveStatus: 'idle',
       settingsSaveError: null,
     });
@@ -500,6 +962,8 @@ export async function refreshAuthSession(): Promise<AssistantAuthSnapshot> {
     imageApiKeyMask: adminView?.imageApiKeyMask ?? '',
     settingsLastSavedAt: adminView?.updatedAt ?? state.settingsLastSavedAt,
   });
+  void hydrateFromCloud();
+  void hydrateMuseSoul();
   return snapshot;
 }
 
@@ -651,6 +1115,10 @@ async function runInitStore(): Promise<void> {
   }
 
   void conversations.pruneOrphans().catch(() => {});
+  if (isAdmin) {
+    void hydrateFromCloud();
+    void hydrateMuseSoul();
+  }
 }
 
 export function applyTheme(theme: Settings['theme']): void {
@@ -875,6 +1343,8 @@ const conversations = createConversations({
   setState,
   toast,
   stopStreaming,
+  onConversationSaved: queueCloudConversation,
+  onConversationDeleted: queueCloudConversationDelete,
 });
 
 /** 薄封装：turn.ts 与去抖落盘都走这里，签名保持不变。 */
@@ -1040,7 +1510,12 @@ export async function importAll(raw: string) {
     toast('仅站长可导入助理配置与数据', 'error');
     throw new Error('仅站长可导入助理配置与数据');
   }
-  return archive.importAll(raw);
+  const result = await archive.importAll(raw);
+  for (const item of state.index) {
+    const conv = await kvGet<Conversation>(convKey(item.id));
+    if (conv) queueCloudConversation(conv);
+  }
+  return result;
 }
 
 export async function clearAllData(): Promise<void> {
@@ -1048,7 +1523,10 @@ export async function clearAllData(): Promise<void> {
     toast('仅站长可清空助理数据', 'error');
     return;
   }
+  const prevIds = state.index.map((item) => item.id);
+  if (state.conversation?.id) prevIds.push(state.conversation.id);
   await archive.clearAllData();
+  for (const id of prevIds) queueCloudConversationDelete(id);
   toast('本机对话数据已清空', 'success');
 }
 
@@ -1056,7 +1534,12 @@ export async function clearAllData(): Promise<void> {
 /* 个人 Agent：实现见 agentStore.ts，这里只做接线                       */
 /* ------------------------------------------------------------------ */
 
-const agent = createAgentStore({ getState: () => state, setState, toast });
+const agent = createAgentStore({
+  getState: () => state,
+  setState,
+  toast,
+  onSyncDelta: queueCloudAgentDelta,
+});
 
 /** 从通知点进来：打开面板并高亮对应任务。 */
 export function setAgentOpen(open: boolean): void {

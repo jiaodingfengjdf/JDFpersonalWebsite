@@ -22,6 +22,7 @@ import type { AgentTask, Memory } from '../agent/types';
 import { buildMemorySection, buildTaskSection, selectMemoriesForPrompt } from '../agent/memory';
 import { skillPromptSection, type Skill } from '../agent/skills';
 import { CLIENT_TOOL_SCHEMAS } from '../agent/tools';
+import { formatClientSoulPrompt, type MuseSoul } from './muse';
 
 const WEEKDAY_ZH = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
 const WEEKDAY_EN = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -44,6 +45,8 @@ const BASE_RULES = [
   '默认使用简体中文回答；用户使用其他语言时跟随用户。',
   '回答准确、直接、结构化，善用 Markdown（列表、表格、代码块）提升可读性。',
   '不确定时明确说明不确定，不要编造事实；引用网页时给出可点击来源。',
+  '你已连接站长全站数据总线：涉及网站统计、博客检索/读全文、账本收支、股票基金持仓行情、书影音游、收藏、NBA、RSS资讯、播客、相册、访客、评论及飞书推送时，优先调用对应的全站工具。',
+  '调用任何全站写入工具（记账、发说说、存文章草稿、加收藏、更新书影音游、发飞书通知）只会生成「待确认卡片」，此时数据尚未真正落库；请明确提醒用户核对上方的待确认卡片并点击「确认执行」。',
 ].join('\n');
 
 /** 人设：决定助理的说话方式与主动性，规则与记忆另外追加。 */
@@ -74,11 +77,17 @@ export interface AgentPromptContext {
   memories: Memory[];
   tasks?: AgentTask[];
   skills?: Skill[];
+  soul?: MuseSoul | null;
   now: number;
 }
 
 export function buildSystemPrompt(settings: Settings, agent?: AgentPromptContext): string {
   const parts = [PERSONAS[settings.persona] ?? PERSONAS.assistant, BASE_RULES];
+
+  if (agent?.soul) {
+    const soulPrompt = formatClientSoulPrompt(agent.soul);
+    if (soulPrompt) parts.push(soulPrompt);
+  }
 
   // 回复风格
   const stylePreset =

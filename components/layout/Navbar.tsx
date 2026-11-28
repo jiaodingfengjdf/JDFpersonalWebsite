@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useSiteSettings } from "@/components/providers/SiteSettingsProvider";
+import { CopilotTriggerButton } from "@/components/ai/AIContextProvider";
 import {
   isExternalHref,
   isInternalHref,
@@ -376,6 +377,7 @@ export default function Navbar({
 
             {/* Quick Command, Theme Toggle, Settings & Mobile Menu */}
             <div className="flex items-center gap-1.5 sm:gap-2">
+              <CopilotTriggerButton />
               {isAdmin && (
                 <Link
                   href={resolveAdminHref(pathname)}

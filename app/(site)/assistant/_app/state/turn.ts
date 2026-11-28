@@ -11,6 +11,7 @@
  */
 import { ApiError, applyDeltaToBlock, streamMessage } from '../api/client';
 import { runMockChat } from '../api/mock';
+import { reportMuseTrajectory } from '../api/muse';
 import { buildApiMessages, buildRequestBody } from '../api/request';
 import type {
   AssistantBlock,
@@ -63,6 +64,7 @@ export interface TurnDeps {
   speakMessage: (id: string) => Promise<void>;
   extractMemories: (conv: Conversation) => Promise<void>;
   persistConversation: (conv: Conversation) => Promise<void>;
+  recordTrajectory?: (conv: Conversation, target: ChatMessage, tools: string[]) => Promise<void>;
   toast: (text: string, kind?: 'info' | 'error' | 'success') => void;
 }
 
@@ -120,6 +122,7 @@ export async function runStream(
   let base = options.baseBlocks ?? [];
   let mode = options.mode;
   let usedTools = false;
+  const calledToolNames: string[] = [];
 
   deps.setState({
     streaming: true,
@@ -172,6 +175,7 @@ export async function runStream(
         memories: currentState.memories,
         tasks: currentState.tasks,
         skills: currentState.skills,
+        soul: currentState.isAdmin ? currentState.museSoul : null,
         now: Date.now(),
       });
 
@@ -205,6 +209,12 @@ export async function runStream(
         conv.titled = true;
       }
 
+      for (const blk of result.blocks as AssistantBlock[]) {
+        if (blk?.type === 'server_tool_use' && blk.name && !calledToolNames.includes(blk.name)) {
+          calledToolNames.push(blk.name);
+        }
+      }
+
       // ---------- 客户端工具循环 ----------
       const toolUses = (result.blocks as AssistantBlock[]).filter(
         (b): b is ToolUseBlock => b.type === 'tool_use',
@@ -214,9 +224,16 @@ export async function runStream(
       const ctx = deps.toolContext();
       const results: ToolResultBlock[] = [];
       for (const call of toolUses) {
+        if (call.name && !calledToolNames.includes(call.name)) {
+          calledToolNames.push(call.name);
+        }
         const outcome = await deps.executeTool(call.name, call.input, ctx);
-        // 结果挂在调用块上：UI 直接展示，历史回传时会剥掉这个字段
-        call.result = { content: outcome.content, is_error: !outcome.ok };
+        // 结果挂在调用块上：UI 直接展示（含 proposal 二次确认卡），历史回传时会剥掉这个字段
+        call.result = {
+          content: outcome.content,
+          is_error: !outcome.ok,
+          ...(outcome.data !== undefined ? { data: outcome.data } : {}),
+        };
         results.push({
           type: 'tool_result',
           tool_use_id: call.id,
@@ -246,6 +263,7 @@ export async function runStream(
     }
 
     if (usedTools) target.usedTools = true;
+    target.trajectoryId = target.id;
   } catch (err) {
     // 真实流把取消包成 ApiError('aborted')；演示模式（mock）抛的是 DOMException AbortError。
     // 两种都算「用户主动停止」，不能当成错误红字显示。
@@ -297,6 +315,32 @@ export async function runStream(
       void deps.extractMemories(conv).catch((err) => {
         deps.toast(`记忆抽取失败：${err instanceof Error ? err.message : String(err)}`, 'error');
       });
+    }
+    // Muse 盘后进化轨迹采集：每轮站长真实对话结束后异步上报，零阻塞 UI
+    if (
+      latest.isAdmin &&
+      !latest.settings.mockMode &&
+      !target.error &&
+      !target.aborted &&
+      !target.refused
+    ) {
+      const lastUser = [...conv.messages]
+        .reverse()
+        .find((m) => m.role === 'user' && !m.hidden && Boolean(m.text?.trim()));
+      const userPrompt = lastUser?.text?.trim() ?? '';
+      const excerpt = assistantText(target).trim().slice(0, 600);
+      if (userPrompt || excerpt) {
+        const reporter = deps.recordTrajectory
+          ? deps.recordTrajectory(conv, target, calledToolNames)
+          : reportMuseTrajectory({
+              id: target.trajectoryId || target.id,
+              conversationId: conv.id,
+              userPrompt,
+              tools: calledToolNames,
+              assistantExcerpt: excerpt,
+            });
+        void reporter.catch(() => {});
+      }
     }
   }
 }

@@ -4,8 +4,10 @@ import { TrendingUp } from "lucide-react";
 import { interestModuleByHref, type InterestModule } from "@/lib/interest-modules";
 import { buildInterestMetadata } from "@/lib/page-metadata";
 import { getAdminSession } from "@/server/auth/guard";
+import { getLedgerService } from "@/server/modules/ledger";
 import { getMarketService } from "@/server/modules/market";
 import { marketPeriod } from "@/server/modules/market/contracts";
+import { listInvestmentMemos } from "@/server/modules/market/memos";
 import { loadSiteSettings } from "@/server/modules/site-settings";
 import MarketBoard from "./MarketBoard";
 
@@ -40,10 +42,32 @@ export default async function MarketPage({
   const [params, admin] = await Promise.all([searchParams, getAdminSession()]);
   const service = getMarketService();
 
-  const [overview, indices] = await Promise.all([
+  const [overview, indices, memos, cashAccounts] = await Promise.all([
     service.overview().catch(() => null),
     service.indices().catch(() => []),
+    listInvestmentMemos().catch(() => []),
+    admin
+      ? getLedgerService()
+          .accounts()
+          .catch(() => [])
+      : Promise.resolve([]),
   ]);
+
+  const adminCashBalances = admin
+    ? {
+        cny: Math.round(
+          cashAccounts
+            .filter((acc) => acc.currency === "CNY")
+            .reduce((sum, acc) => sum + acc.balance, 0) * 100,
+        ) / 100,
+        usd: Math.round(
+          cashAccounts
+            .filter((acc) => acc.currency === "USD")
+            .reduce((sum, acc) => sum + acc.balance, 0) * 100,
+        ) / 100,
+        accountCount: cashAccounts.length,
+      }
+    : null;
 
   // 非管理员不把成本、份额、盈亏送到浏览器。
   const items = (overview?.items ?? []).map((item) =>
@@ -68,8 +92,6 @@ export default async function MarketPage({
     ? ((params.market ?? "all") as Filter)
     : "all";
 
-  // 首屏默认标的与周期的历史在服务端取一次，随页面传给 MarketBoard，
-  // 客户端只在请求键变化时再请求；基金无分时，按与客户端一致的口径改成日线。
   const initialItem = items.find((item) => item.id === initialSymbol);
   const effectivePeriod =
     initialItem?.kind === "fund" && period === "intraday" ? "day" : period;
@@ -87,7 +109,7 @@ export default async function MarketPage({
             行情
           </h1>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            A 股、基金、美股与全球指数 · 分时 / 日K / 周K / 月K
+            A 股、基金、美股与全球指数 · 分时 / 日K / 周K / 月K · 投研复盘终端
           </p>
         </div>
         {admin && (
@@ -108,6 +130,8 @@ export default async function MarketPage({
         initialPeriod={period}
         initialFilter={filter}
         initialHistory={initialHistory}
+        initialMemos={memos}
+        cashBalances={adminCashBalances}
         isAdmin={Boolean(admin)}
       />
     </div>

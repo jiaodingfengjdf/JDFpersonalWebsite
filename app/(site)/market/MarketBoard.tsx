@@ -12,10 +12,12 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Sparkles,
   Trash2,
   TrendingUp,
   X,
 } from "lucide-react";
+import { useAIContext } from "@/components/ai/AIContextProvider";
 import FilterTabs from "@/components/site/FilterTabs";
 import { formatClock } from "@/lib/format";
 import { describeSiteAdminError, siteAdminRequest } from "@/lib/site-admin-request";
@@ -27,8 +29,15 @@ import type {
   MarketPeriod,
   MarketQuoteItem,
 } from "@/server/modules/market/contracts";
+import type { InvestmentMemoView } from "@/server/modules/market/memos";
 import MarketChart from "./MarketChart";
 import { MarketAddModal, MarketAlertModal, MarketHoldingModal } from "./MarketAdminModals";
+import {
+  InvestmentMemoPanel,
+  NetWorthBanner,
+  themedTrendClass,
+  useMarketTerminalPrefs,
+} from "./MarketTerminalExtras";
 import {
   compactAmount,
   compactMarketCap,
@@ -39,7 +48,6 @@ import {
   KIND_LABEL,
   MARKET_LABEL,
   money,
-  trendClass,
 } from "./market-format";
 
 type Filter = "all" | "cn" | "us" | "fund";
@@ -74,6 +82,8 @@ export default function MarketBoard({
   initialPeriod,
   initialFilter,
   initialHistory,
+  initialMemos,
+  cashBalances,
   isAdmin,
 }: {
   items: MarketQuoteItem[];
@@ -84,9 +94,23 @@ export default function MarketBoard({
   initialFilter: Filter;
   /** 服务端已取好的首屏历史，避免默认标的/周期在客户端再请求一次。 */
   initialHistory?: MarketHistory | null;
+  initialMemos?: InvestmentMemoView[];
+  cashBalances?: { cny: number; usd: number; accountCount: number } | null;
   isAdmin: boolean;
 }) {
   const router = useRouter();
+  const { setPageContext, openCopilot } = useAIContext();
+  const { privacyMask, colorScheme, togglePrivacy, toggleColorScheme } =
+    useMarketTerminalPrefs();
+  const [memos, setMemos] = useState<InvestmentMemoView[]>(initialMemos ?? []);
+  const trendClass = useCallback(
+    (value: number, flat = false) => themedTrendClass(value, colorScheme, flat),
+    [colorScheme],
+  );
+  const maskText = useCallback(
+    (formatted: string) => (privacyMask ? "****" : formatted),
+    [privacyMask],
+  );
   const [liveOverview, setLiveOverview] = useState<{
     baseItems: MarketQuoteItem[];
     items: MarketQuoteItem[];
@@ -225,6 +249,72 @@ export default function MarketBoard({
   const selected = useMemo(
     () => visible.find((item) => item.id === symbolId) ?? visible[0] ?? null,
     [visible, symbolId],
+  );
+
+  // 向 AIContextProvider 同步当前选中证券标的及持仓上下文（严格仅管理员态执行）
+  useEffect(() => {
+    if (!isAdmin) return;
+    if (!selected) {
+      setPageContext({
+        pageType: "market",
+        title: "金融行情与持仓",
+        summary: `当前共有 ${watchItems.length} 只自选标的。`,
+        meta: { totals: currencyTotals },
+      });
+      return;
+    }
+
+    const priceLabel =
+      selected.price > 0
+        ? `${money(selected.price, selected.currency, selected.kind)} (${formatSignedPct(selected.change_pct)})`
+        : "暂无报价";
+
+    setPageContext({
+      pageType: "market",
+      title: `${selected.name} (${selected.code})`,
+      summary: `当前选中标的：${selected.name}（${selected.code}，${MARKET_LABEL[selected.market]}·${KIND_LABEL[selected.kind]}），现价 ${priceLabel}。`,
+      meta: {
+        selected: {
+          id: selected.id,
+          name: selected.name,
+          code: selected.code,
+          market: selected.market,
+          kind: selected.kind,
+          currency: selected.currency,
+          price: selected.price,
+          change: selected.change,
+          change_pct: selected.change_pct,
+          open: selected.open,
+          high: selected.high,
+          low: selected.low,
+          pe: selected.pe,
+          pb: selected.pb,
+          turnover_rate: selected.turnover_rate,
+          amplitude: selected.amplitude,
+          shares: selected.shares,
+          cost: selected.cost,
+          market_value: selected.market_value,
+          profit: selected.profit,
+          profit_pct: selected.profit_pct,
+        },
+        portfolioTotals: currencyTotals,
+      },
+    });
+  }, [isAdmin, selected, watchItems.length, currencyTotals, setPageContext]);
+
+  const handleAiAnalyzeSelected = useCallback(
+    (item: MarketQuoteItem) => {
+      if (!isAdmin) return;
+      const holdingHint =
+        item.shares !== null && item.shares > 0
+          ? `（当前持仓 ${item.shares} 份，成本 ${item.cost ?? "—"}，浮动盈亏 ${item.profit_pct !== null ? formatSignedPct(item.profit_pct) : "—"}）`
+          : "（当前未设置持仓，处于自选观察状态）";
+      openCopilot({
+        prompt: `请结合实时盘口与我的组合持仓，深入解读当前标的「${item.name}（${item.code}）」今日涨跌异动（现价 ${item.price} ${item.currency}，涨跌幅 ${formatSignedPct(item.change_pct)}）${holdingHint}、估值水平及后续观察要点。`,
+        autoSend: true,
+      });
+    },
+    [isAdmin, openCopilot],
   );
 
   // 基金没有分时，统一按日线展示；不改用户选的周期，切回股票时仍生效。
@@ -555,10 +645,22 @@ export default function MarketBoard({
     </section>
   );
 
+  const netWorthBanner = isAdmin && (
+    <NetWorthBanner
+      cashBalances={cashBalances ?? null}
+      totals={currencyTotals}
+      privacyMask={privacyMask}
+      onTogglePrivacy={togglePrivacy}
+      colorScheme={colorScheme}
+      onToggleColorScheme={toggleColorScheme}
+    />
+  );
+
   if (watchItems.length === 0) {
     return (
       <div className="space-y-5">
         {indexStrip}
+        {netWorthBanner}
         <div className="rounded-2xl border border-white/40 bg-white/45 p-8 text-center text-sm text-slate-500 backdrop-blur-md dark:border-white/10 dark:bg-slate-800/45 dark:text-slate-400">
           <p>还没有自选标的。</p>
           {isAdmin ? (
@@ -599,6 +701,7 @@ export default function MarketBoard({
   return (
     <div className="space-y-5">
       {indexStrip}
+      {netWorthBanner}
 
       <div className="flex flex-wrap items-center gap-2">
         <FilterTabs
@@ -822,8 +925,12 @@ export default function MarketBoard({
                             flat
                               ? "bg-slate-500/10 text-slate-500 dark:text-slate-400"
                               : up
-                                ? "bg-rose-500/10 text-rose-500"
-                                : "bg-emerald-500/10 text-emerald-600"
+                                ? colorScheme === "cn"
+                                  ? "bg-rose-500/10 text-rose-500"
+                                  : "bg-emerald-500/10 text-emerald-600"
+                                : colorScheme === "cn"
+                                  ? "bg-emerald-500/10 text-emerald-600"
+                                  : "bg-rose-500/10 text-rose-500"
                           }`}
                         >
                           {!flat && (up ? <ArrowUpRight className="h-3 w-3" /> : <ArrowDownRight className="h-3 w-3" />)}
@@ -836,7 +943,7 @@ export default function MarketBoard({
                         </span>
                         <span className="text-[11px] text-slate-400 tabular-nums">
                           {item.market_value !== null
-                            ? `市值 ${money(item.market_value, item.currency, item.kind)}`
+                            ? `市值 ${maskText(money(item.market_value, item.currency, item.kind))}`
                             : item.time}
                         </span>
                       </div>
@@ -861,19 +968,19 @@ export default function MarketBoard({
                     <div>
                       <dt className="text-slate-400">市值</dt>
                       <dd className="tabular-nums text-slate-700 dark:text-slate-200">
-                        {total.value === null ? "行情不足" : money(total.value, total.currency)}
+                        {total.value === null ? "行情不足" : maskText(money(total.value, total.currency))}
                       </dd>
                     </div>
                     <div>
                       <dt className="text-slate-400">成本</dt>
                       <dd className="tabular-nums text-slate-700 dark:text-slate-200">
-                        {money(total.cost, total.currency)}
+                        {maskText(money(total.cost, total.currency))}
                       </dd>
                     </div>
                     <div>
                       <dt className="text-slate-400">盈亏</dt>
                       <dd className={`tabular-nums ${trendClass(total.profit ?? 0)}`}>
-                        {total.profit === null ? "—" : money(total.profit, total.currency, "stock", true)}
+                        {total.profit === null ? "—" : maskText(money(total.profit, total.currency, "stock", true))}
                       </dd>
                     </div>
                   </dl>
@@ -922,6 +1029,15 @@ export default function MarketBoard({
 
               {isAdmin && (
                 <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-white/30 pt-2.5 dark:border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => handleAiAnalyzeSelected(selected)}
+                    className="inline-flex items-center gap-1 rounded-full border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-700 transition hover:border-sky-500/60 hover:bg-sky-500/18 focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-sky-400/30 dark:bg-sky-400/12 dark:text-sky-300 cursor-pointer"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    AI 解读
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => setHoldingModalOpen(true)}
@@ -1053,16 +1169,16 @@ export default function MarketBoard({
 
               {isAdmin && selected.cost !== null && selected.shares !== null && selected.shares > 0 && (
                 <p className="mt-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                  持仓 {selected.shares} 份 · 成本 {money(selected.cost, currency, selected.kind)} · 市值{" "}
+                  持仓 {privacyMask ? "****" : `${selected.shares} 份`} · 成本 {maskText(money(selected.cost, currency, selected.kind))} · 市值{" "}
                   {selected.market_value === null
                     ? "—"
-                    : money(selected.market_value, currency, selected.kind)}{" "}
+                    : maskText(money(selected.market_value, currency, selected.kind))}{" "}
                   · 盈亏{" "}
                   <span className={trendClass(selected.profit ?? 0)}>
                     {selected.profit === null
                       ? "—"
-                      : money(selected.profit, currency, selected.kind, true)}
-                    {selected.profit_pct !== null
+                      : maskText(money(selected.profit, currency, selected.kind, true))}
+                    {selected.profit_pct !== null && !privacyMask
                       ? `（${formatSignedPct(selected.profit_pct)}）`
                       : ""}
                   </span>
@@ -1131,6 +1247,15 @@ export default function MarketBoard({
               )}
 
               {history && <HistoryTable data={history} currency={currency} kind={selected.kind} />}
+
+              <InvestmentMemoPanel
+                key={selected.id}
+                selected={selected}
+                memos={memos}
+                isAdmin={isAdmin}
+                onCreated={(memo) => setMemos((prev) => [memo, ...prev])}
+                onDeleted={(id) => setMemos((prev) => prev.filter((m) => m.id !== id))}
+              />
             </div>
           )}
         </section>

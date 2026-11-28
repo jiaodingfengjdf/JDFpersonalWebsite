@@ -35,11 +35,6 @@ function fail(content: string, data?: unknown): ToolResult {
   return data === undefined ? { ok: false, content } : { ok: false, content, data };
 }
 
-/** 接口返回的数组字段可能是 undefined，统一成一个安全数组。 */
-function asArray<T>(value: unknown): T[] {
-  return Array.isArray(value) ? (value as T[]) : [];
-}
-
 /** 把任意异常转成一句可读的中文原因。 */
 function errorText(err: unknown): string {
   if (err instanceof Error) return err.message || err.name;
@@ -527,124 +522,269 @@ const TOOL_DEFINITIONS: Record<string, ToolDefinition> = {
       }),
   },
 
-  site_query: {
+  /* ---------------------------------------------------------------- */
+  /* 全站 5 个只读聚合工具 + 6 个两阶段二次确认写入工具                  */
+  /* ---------------------------------------------------------------- */
+  site_overview: {
     schema: {
-      name: 'site_query',
+      name: 'site_overview',
       description:
-        '查询用户自己站点上的数据：行情（自选基金/股票/指数）、账本（本月收支）、收藏、新闻、NBA 赛程、每日简报。用户问「我的基金怎么样」「这个月花了多少」「今天有什么新闻」「今天有比赛吗」这类问题时调用。账本需要站点处于管理员登录状态，未登录会返回提示。',
+        '聚合全站仪表盘总览：文章/说说/评论/相册/访客数、本月账本收支与结余概览、自选股与持仓总览、在读书籍/在看影视/在玩游戏、最近未读资讯数。用户问「网站最近怎么样」「今日简报/全局概览」时调用。',
       input_schema: {
         type: 'object',
         properties: {
-          resource: {
-            type: 'string',
-            enum: ['digest', 'market', 'ledger', 'collection', 'news', 'nba'],
-            description: '要查询的资源类型。',
-          },
-          limit: {
-            type: 'number',
-            description: '可选，最多返回多少条，默认 8，最大 20。',
+          liveQuotes: {
+            type: 'boolean',
+            description: '是否拉取实时行情报价，默认 true。',
           },
         },
-        required: ['resource'],
       },
     },
-    run: (input) =>
-      guard('查询站点数据', async () => {
-        const resource = readString(input, 'resource');
-        const limitRaw = Number(input.limit);
-        const limit = Number.isFinite(limitRaw) ? Math.min(20, Math.max(1, limitRaw)) : 8;
-        const endpoints: Record<string, string> = {
-          digest: '/api/digest',
-          market: '/api/market',
-          ledger: '/api/admin/ledger/summary',
-          collection: `/api/collection?size=${limit}`,
-          news: `/api/news?limit=${limit}`,
-          nba: '/api/nba',
-        };
-        const path = endpoints[resource];
-        if (!path) {
-          return fail(`不支持的资源「${resource}」，可选：${Object.keys(endpoints).join(', ')}`);
-        }
+    run: (input) => guard('查询全站总览', () => callServerTool('site_overview', input)),
+  },
 
-        const response = await fetch(path, { credentials: 'include' });
-        if (!response.ok) {
-          return fail(
-            response.status === 401
-              ? '需要先在站点后台登录管理员，才能查账本等私人数据。'
-              : `站点接口返回 HTTP ${response.status}`,
-          );
-        }
-        const data = (await response.json()) as Record<string, unknown>;
+  site_search: {
+    schema: {
+      name: 'site_search',
+      description:
+        '全站关键词检索或读取单篇文章完整 Markdown 正文。传 query 时结合 FTS5 检索博客并跨模块检索收藏/书架/影视/游戏/资讯/说说/播客/行情/NBA；传 postSlug 时直接读取该篇博客完整 Markdown 正文（含草稿）。',
+      input_schema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: '全站检索关键词。' },
+          postSlug: {
+            type: 'string',
+            description: '博客文章 slug，传入后直接读取该篇文章完整 Markdown 正文。',
+          },
+          postId: { type: 'integer', description: '可选文章 ID。' },
+          limit: { type: 'integer', minimum: 1, maximum: 20, description: '返回条数，默认 8。' },
+        },
+      },
+    },
+    run: (input) => guard('全站检索', () => callServerTool('site_search', input)),
+  },
 
-        const lines: string[] = [];
-        if (resource === 'market') {
-          const items = asArray<Record<string, unknown>>(data.items);
-          for (const item of items.slice(0, limit)) {
-            lines.push(
-              `- ${item.name}：${item.price}（${Number(item.change_pct) >= 0 ? '+' : ''}${item.change_pct}%）${item.stale ? ' 缓存' : ''}`,
-            );
-          }
-        } else if (resource === 'ledger') {
-          lines.push(
-            `- ${data.month} 收入 ${data.income}，支出 ${data.expense}，结余 ${data.balance}`,
-          );
-          const categories = asArray<Record<string, unknown>>(data.by_category).slice(0, limit);
-          for (const item of categories) {
-            lines.push(`- ${item.category_name}（${item.kind}）：${item.total}`);
-          }
-        } else if (resource === 'collection') {
-          for (const item of asArray<Record<string, unknown>>(data.items).slice(0, limit)) {
-            lines.push(`- ${item.title}（${item.kind} / ${item.status}）`);
-          }
-        } else if (resource === 'news') {
-          for (const item of asArray<Record<string, unknown>>(data.items).slice(0, limit)) {
-            lines.push(`- ${item.title} —— ${item.source_name}`);
-          }
-        } else if (resource === 'nba') {
-          const games = asArray<Record<string, unknown>>(data.games);
-          for (const game of games.slice(0, limit)) {
-            lines.push(
-              `- ${game.away_name} @ ${game.home_name}：${
-                game.status === 'scheduled' ? '未开始' : `${game.away_score}-${game.home_score}`
-              }${game.follow ? '（关注）' : ''}`,
-            );
-          }
-        } else {
-          const ledger = data.ledger as Record<string, unknown> | null;
-          if (ledger) {
-            lines.push(
-              `- 账本 ${ledger.month}：收入 ${ledger.income}，支出 ${ledger.expense}，结余 ${ledger.balance}`,
-            );
-          }
-          const market = asArray<Record<string, unknown>>(data.market).slice(0, 4);
-          if (market.length > 0) {
-            lines.push(
-              `- 行情：${market.map((item) => `${item.name} ${item.price}（${Number(item.change_pct) >= 0 ? '+' : ''}${item.change_pct}%）`).join('；')}`,
-            );
-          }
-          const games = asArray<Record<string, unknown>>(data.nba).slice(0, 3);
-          if (games.length > 0) {
-            lines.push(
-              `- NBA：${games.map((game) => `${game.away_name}@${game.home_name}${game.status === 'scheduled' ? '' : ` ${game.away_score}-${game.home_score}`}`).join('；')}`,
-            );
-          }
-          const news = asArray<Record<string, unknown>>(data.news).slice(0, 5);
-          if (news.length > 0) {
-            lines.push('- 新闻：');
-            for (const item of news) lines.push(`  - ${item.title}（${item.source}）`);
-          }
-        }
+  ledger_query: {
+    schema: {
+      name: 'ledger_query',
+      description:
+        '查询个人账本：账户列表与余额、收支分类列表、指定月份 YYYY-MM 收支汇总与分类占比、预算进度、最近流水明细。',
+      input_schema: {
+        type: 'object',
+        properties: {
+          month: { type: 'string', description: '月份 YYYY-MM，默认当月。' },
+          kind: { type: 'string', enum: ['expense', 'income'], description: '按支出或收入过滤。' },
+          account: { type: 'string', description: '可选账户名称筛选（如 微信/支付宝/现金）。' },
+          category: { type: 'string', description: '可选分类名称筛选（如 餐饮/交通/工资）。' },
+          keyword: { type: 'string', description: '按商户或备注搜索流水。' },
+          limit: { type: 'integer', minimum: 1, maximum: 50, description: '流水条数，默认 15。' },
+        },
+      },
+    },
+    run: (input) => guard('查询账本', () => callServerTool('ledger_query', input)),
+  },
 
-        if (lines.length === 0) return ok('查询成功，但站点上还没有对应的数据。');
-        return ok(lines.slice(0, MAX_LINES + 6).join('\n'), { resource });
-      }),
+  market_query: {
+    schema: {
+      name: 'market_query',
+      description:
+        '查询投研行情终端：全部自选股/基金实时报价、持仓份额/成本/盈亏（CNY/USD 分币种）、全球核心大盘指数、涨跌预警规则列表。',
+      input_schema: {
+        type: 'object',
+        properties: {
+          scope: {
+            type: 'string',
+            enum: ['all', 'holdings', 'indices', 'alerts'],
+            description: '查询范围，默认 all。',
+          },
+          symbol: { type: 'string', description: '可选标的代码或名称筛选。' },
+        },
+      },
+    },
+    run: (input) => guard('查询行情', () => callServerTool('market_query', input)),
+  },
+
+  life_tracker_query: {
+    schema: {
+      name: 'life_tracker_query',
+      description:
+        '按 domain 读取全站各模块详细数据列表与统计：library(书架)、watch(影视片单)、games(游戏库)、bookmarks(收藏夹与导航)、nba(NBA赛程)、news(RSS资讯)、podcast(播客)、albums(相册)、visitors(访客与流量分析)、comments(全站评论)。',
+      input_schema: {
+        type: 'object',
+        properties: {
+          domain: {
+            type: 'string',
+            enum: [
+              'library',
+              'watch',
+              'games',
+              'bookmarks',
+              'nba',
+              'news',
+              'podcast',
+              'albums',
+              'visitors',
+              'comments',
+            ],
+            description: '要读取的模块名称。',
+          },
+          status: { type: 'string', description: '可选状态过滤（如 reading/watching/playing/unread/pending）。' },
+          keyword: { type: 'string', description: '可选关键词过滤。' },
+          limit: { type: 'integer', minimum: 1, maximum: 50, description: '返回条数，默认 15。' },
+        },
+        required: ['domain'],
+      },
+    },
+    run: (input) => guard('读取模块数据', () => callServerTool('life_tracker_query', input)),
+  },
+
+  ledger_add_transaction: {
+    schema: {
+      name: 'ledger_add_transaction',
+      description:
+        '自然语言记账（生成待确认卡片，用户点击确认后写入账本）：支持支出 expense / 收入 income，amount 单位为「元」（如 35.5 表示 35.50 元），按名称模糊匹配账户与分类。',
+      input_schema: {
+        type: 'object',
+        properties: {
+          type: { type: 'string', enum: ['expense', 'income'], description: '支出 expense 或收入 income。' },
+          amount: { type: 'number', description: '金额（单位：元，正数，如 28.5）。' },
+          account: { type: 'string', description: '可选账户名称（微信/支付宝/现金/银行卡）。' },
+          category: { type: 'string', description: '可选分类名称（餐饮/交通/购物/工资等）。' },
+          merchant: { type: 'string', description: '可选商户名称。' },
+          note: { type: 'string', description: '备注说明。' },
+          occurredAt: { type: 'string', description: '可选发生日期 YYYY-MM-DD 或 ISO 时间。' },
+          tags: { type: 'array', items: { type: 'string' }, description: '可选标签。' },
+        },
+        required: ['type', 'amount'],
+      },
+    },
+    run: (input) => guard('准备记账确认卡', () => callServerTool('ledger_add_transaction', input)),
+  },
+
+  moment_publish: {
+    schema: {
+      name: 'moment_publish',
+      description: '发布一条说说动态（生成待确认卡片，用户点击确认后正式发布到 /moments）。',
+      input_schema: {
+        type: 'object',
+        properties: {
+          content: { type: 'string', description: '说说正文内容。' },
+          mood: { type: 'string', description: '可选心情词。' },
+          images: { type: 'array', items: { type: 'string' }, description: '可选配图链接。' },
+          status: { type: 'string', enum: ['published', 'draft'], description: '默认 published。' },
+        },
+        required: ['content'],
+      },
+    },
+    run: (input) => guard('准备说说确认卡', () => callServerTool('moment_publish', input)),
+  },
+
+  post_save_draft: {
+    schema: {
+      name: 'post_save_draft',
+      description: '创建或更新一篇博客文章草稿（status 固定为 draft，生成待确认卡片，确认后写入文章库）。',
+      input_schema: {
+        type: 'object',
+        properties: {
+          postId: { type: 'integer', description: '可选已有文章 ID（更新草稿时传入）。' },
+          title: { type: 'string', description: '文章标题。' },
+          slug: { type: 'string', description: '可选英文 URL slug。' },
+          description: { type: 'string', description: '文章摘要简介。' },
+          content: { type: 'string', description: '完整 Markdown 正文。' },
+          category: { type: 'string', description: '可选分类名称或 slug。' },
+          tags: { type: 'array', items: { type: 'string' }, description: '可选文章标签。' },
+        },
+        required: ['title', 'content'],
+      },
+    },
+    run: (input) => guard('准备博客草稿确认卡', () => callServerTool('post_save_draft', input)),
+  },
+
+  bookmark_add: {
+    schema: {
+      name: 'bookmark_add',
+      description: '新增一条收藏到全站收藏夹 collection 模块（生成待确认卡片，确认后落库）。',
+      input_schema: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: '收藏标题。' },
+          url: { type: 'string', description: '可选链接 http(s)://...。' },
+          kind: {
+            type: 'string',
+            enum: ['link', 'movie', 'music', 'book', 'product', 'idea'],
+            description: '收藏类别，默认 link。',
+          },
+          summary: { type: 'string', description: '摘要或推荐理由。' },
+          author: { type: 'string', description: '可选作者或来源。' },
+          tags: { type: 'array', items: { type: 'string' }, description: '可选标签。' },
+          isPublic: { type: 'boolean', description: '是否公开展示，默认 true。' },
+        },
+        required: ['title'],
+      },
+    },
+    run: (input) => guard('准备收藏确认卡', () => callServerTool('bookmark_add', input)),
+  },
+
+  life_tracker_update: {
+    schema: {
+      name: 'life_tracker_update',
+      description:
+        '新增或更新书架(library)、追剧片单(watch)或游戏库(games)条目的状态、进度、评分或短评（生成待确认卡片，确认后落库）。',
+      input_schema: {
+        type: 'object',
+        properties: {
+          domain: { type: 'string', enum: ['library', 'watch', 'games'], description: '目标模块。' },
+          id: { type: 'integer', description: '可选条目 ID；不传则按 title 模糊匹配已有条目。' },
+          title: { type: 'string', description: '书名 / 影视名 / 游戏名称。' },
+          status: {
+            type: 'string',
+            description: '状态：library(unread|reading|done|dropped) / watch(want|watching|done|dropped) / games(playing|done|backlog|dropped)。',
+          },
+          progress: { type: 'string', description: '进度（如 65% 或 S01E05）。' },
+          hours: { type: 'number', description: '游戏时长（小时）。' },
+          rating: { type: 'integer', minimum: 0, maximum: 5, description: '0-5 星评分。' },
+          note: { type: 'string', description: '短评感想。' },
+          author: { type: 'string', description: '书籍作者。' },
+          category: { type: 'string', description: '书籍分类。' },
+          kind: { type: 'string', enum: ['movie', 'tv', 'anime'], description: '影视类型。' },
+          platform: { type: 'string', description: '游戏平台。' },
+          year: { type: 'integer', description: '影视年份。' },
+        },
+        required: ['domain', 'title'],
+      },
+    },
+    run: (input) => guard('准备书影音游确认卡', () => callServerTool('life_tracker_update', input)),
+  },
+
+  send_feishu_notification: {
+    schema: {
+      name: 'send_feishu_notification',
+      description:
+        '主动发送一条通知卡片到站长飞书群机器人或已启用通知渠道（例如推送分析简报、收支复盘，生成待确认卡片，确认后投递）。',
+      input_schema: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: '通知标题。' },
+          body: { type: 'string', description: '通知正文（支持 Markdown）。' },
+          level: { type: 'string', enum: ['info', 'warning', 'critical'], description: '通知级别，默认 info。' },
+          channels: {
+            type: 'array',
+            items: { type: 'string', enum: ['feishu', 'telegram', 'email', 'webhook'] },
+            description: '可选发送渠道，默认飞书或已启用渠道。',
+          },
+          link: { type: 'string', description: '可选详情链接。' },
+        },
+        required: ['title', 'body'],
+      },
+    },
+    run: (input) => guard('准备飞书通知确认卡', () => callServerTool('send_feishu_notification', input)),
   },
 
   get_time: {
     schema: {
       name: 'get_time',
       description:
-        '获取当前本地时间、星期、时区和用户所在地。任何涉及「现在几点 / 今天几号 / 还有几天」的推算，或要往 add_task、update_task 里写具体日期之前，都先调用它，不要凭猜测填日期。',
+        '获取当前本地时间、星期、时区和用户所在地。任何涉及「现在几点 / 今天几号 / 还有几天」的推算，或要往 add_task、ledger_add_transaction 里写具体日期之前，都先调用它，不要凭猜测填日期。',
       input_schema: {
         type: 'object',
         properties: {},
@@ -667,6 +807,82 @@ const TOOL_DEFINITIONS: Record<string, ToolDefinition> = {
   },
 };
 
+/** 统一调用服务端 `/api/assistant/proxy/tools`，把二次确认 `proposal` 挂入 `ToolResult.data`。 */
+async function callServerTool(
+  name: string,
+  input: Record<string, unknown>,
+): Promise<ToolResult> {
+  const response = await fetch('/api/assistant/proxy/tools', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'call', name, input }),
+  });
+
+  let payload: Record<string, unknown> | null = null;
+  try {
+    payload = (await response.json()) as Record<string, unknown>;
+  } catch {
+    payload = null;
+  }
+
+  if (!response.ok) {
+    const errObj = payload?.error as { message?: string } | undefined;
+    const msg =
+      (typeof payload?.content === 'string' && payload.content) ||
+      errObj?.message ||
+      (response.status === 401
+        ? '需要先以站长账号登录，才能调用全站工具。'
+        : `全站工具接口返回 HTTP ${response.status}`);
+    return fail(msg);
+  }
+
+  const isOk = payload?.ok !== false;
+  const content =
+    typeof payload?.content === 'string' && payload.content.trim()
+      ? payload.content
+      : isOk
+        ? '执行完成'
+        : '执行失败';
+
+  const data =
+    payload?.proposal !== undefined
+      ? {
+          status: payload.status ?? 'pending_confirm',
+          proposal: payload.proposal,
+        }
+      : payload?.data !== undefined
+        ? {
+            status: payload.status ?? 'executed',
+            result: payload.data,
+          }
+        : undefined;
+
+  return isOk ? ok(content, data) : fail(content, data);
+}
+
+/** 兼容旧版 `site_query` 调用，平滑转发到新全站工具。 */
+async function runLegacySiteQuery(input: Record<string, unknown>): Promise<ToolResult> {
+  const resource = readString(input, 'resource');
+  const limit = readInt(input, 'limit', 8, 1, 20);
+  switch (resource) {
+    case 'digest':
+      return callServerTool('site_overview', {});
+    case 'market':
+      return callServerTool('market_query', { scope: 'all' });
+    case 'ledger':
+      return callServerTool('ledger_query', { limit });
+    case 'collection':
+      return callServerTool('life_tracker_query', { domain: 'bookmarks', limit });
+    case 'news':
+      return callServerTool('life_tracker_query', { domain: 'news', limit });
+    case 'nba':
+      return callServerTool('life_tracker_query', { domain: 'nba', limit });
+    default:
+      return callServerTool('site_overview', {});
+  }
+}
+
 const TOOL_NAMES = Object.keys(TOOL_DEFINITIONS);
 
 /** 可用工具名，用于未知工具时的提示。 */
@@ -688,15 +904,19 @@ export async function executeTool(
   input: Record<string, unknown>,
   ctx: ToolContext,
 ): Promise<ToolResult> {
+  const safeInput: Record<string, unknown> =
+    input && typeof input === 'object' ? input : {};
+
+  if (name === 'site_query') {
+    return guard('查询站点数据', () => runLegacySiteQuery(safeInput));
+  }
+
   const definition = TOOL_DEFINITIONS[name];
   if (!definition) {
     return fail(`未知工具「${String(name)}」。可用工具：${AVAILABLE_TOOLS}`, {
       available: TOOL_NAMES,
     });
   }
-
-  const safeInput: Record<string, unknown> =
-    input && typeof input === 'object' ? input : {};
 
   try {
     return await definition.run(safeInput, ctx);

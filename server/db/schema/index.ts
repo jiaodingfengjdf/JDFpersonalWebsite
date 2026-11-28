@@ -1,4 +1,18 @@
 export { adminAuditLog } from "./audit";
+export {
+  agentApproval,
+  agentSoul,
+  agentTrajectory,
+  investmentMemo,
+  lifeReport,
+} from "./muse";
+export {
+  assistantConversation,
+  assistantMemory,
+  assistantNote,
+  assistantSkill,
+  assistantTask,
+} from "./assistant";
 export { album, photo } from "./album";
 export { bookmarkCategory, bookmarkSite } from "./bookmark";
 export { collectionItem } from "./collection";

@@ -28,6 +28,13 @@ export interface TableMeta {
 }
 
 const jsonColumns: Record<string, readonly string[]> = {
+  agent_approval: ["args_json"],
+  agent_soul: ["persona_json"],
+  agent_trajectory: ["tools_json"],
+  assistant_conversation: ["messages_json"],
+  assistant_memory: ["tags_json"],
+  assistant_task: ["payload_json"],
+  life_report: ["metrics_json"],
   chatter: ["images"],
   project: ["tech_stack"],
   bookmark_site: ["platforms"],

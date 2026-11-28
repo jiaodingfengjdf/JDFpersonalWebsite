@@ -1,4 +1,4 @@
-/** 助手回答的各种内容块渲染：思考、联网工具调用、正文。 */
+/** 助手回答的各种内容块渲染：思考、联网工具调用、全站二次确认卡、正文。 */
 import { useEffect, useMemo, useState } from 'react';
 import type {
   AssistantBlock,
@@ -12,16 +12,21 @@ import type {
   WebSearchResultItem,
   WebSearchToolResultBlock,
 } from '../../api/types';
+import type { ToolExecutionData, ToolProposal } from '../../agent/types';
 import Markdown, { citationMarker } from '../../ui/markdown';
 import { hostOf, textWithCitationMarkers } from '../../lib/message';
+import { resolveToolProposal, toast } from '../../state/store';
 import {
   BookIcon,
   BrainIcon,
+  CheckIcon,
   ChevronDownIcon,
   GlobeIcon,
   LinkIcon,
   SearchIcon,
+  ShieldIcon,
   SparkIcon,
+  XIcon,
 } from '../../ui/Icons';
 
 const KIND_LABEL: Record<string, string> = {
@@ -45,18 +50,89 @@ const CLIENT_TOOL_LABEL: Record<string, { label: string; summaryKey?: string }> 
   forget_memory: { label: '忘记一条记忆' },
   add_task: { label: '新建任务', summaryKey: 'title' },
   list_tasks: { label: '查看任务' },
+  complete_task: { label: '完成任务' },
   update_task: { label: '更新任务' },
   add_note: { label: '保存笔记', summaryKey: 'title' },
   list_notes: { label: '查找笔记', summaryKey: 'query' },
+  generate_image: { label: '生成图片', summaryKey: 'prompt' },
+  web_search: { label: '搜索网页', summaryKey: 'query' },
+  read_page: { label: '抓取网页', summaryKey: 'url' },
   get_time: { label: '查看时间' },
+  site_query: { label: '查询站点数据', summaryKey: 'resource' },
+  site_overview: { label: '全站仪表盘总览' },
+  site_search: { label: '全站内容检索', summaryKey: 'query' },
+  ledger_query: { label: '查询个人账本', summaryKey: 'month' },
+  market_query: { label: '查询投研行情', summaryKey: 'symbol' },
+  life_tracker_query: { label: '读取全站模块', summaryKey: 'domain' },
+  ledger_add_transaction: { label: '记一笔账', summaryKey: 'note' },
+  moment_publish: { label: '发布说说动态', summaryKey: 'content' },
+  post_save_draft: { label: '保存博客草稿', summaryKey: 'title' },
+  bookmark_add: { label: '新增收藏条目', summaryKey: 'title' },
+  life_tracker_update: { label: '更新书影音游', summaryKey: 'title' },
+  send_feishu_notification: { label: '发送飞书通知', summaryKey: 'title' },
 };
 
 function clientToolSummary(block: ToolUseBlock): string {
+  if (block.name === 'ledger_add_transaction') {
+    const amt = block.input.amount;
+    const cat = typeof block.input.category === 'string' ? block.input.category.trim() : '';
+    const note = typeof block.input.note === 'string' ? block.input.note.trim() : '';
+    const prefix = typeof amt === 'number' || typeof amt === 'string' ? `¥${amt}` : '';
+    return [prefix, cat, note].filter(Boolean).join(' · ').slice(0, 80);
+  }
+  if (block.name === 'site_search' && typeof block.input.postSlug === 'string' && block.input.postSlug.trim()) {
+    return `正文：${block.input.postSlug.trim()}`.slice(0, 80);
+  }
   const spec = CLIENT_TOOL_LABEL[block.name];
   const value = spec?.summaryKey ? block.input[spec.summaryKey] : undefined;
   if (typeof value === 'string' && value.trim()) return value.trim().slice(0, 80);
   const first = Object.values(block.input).find((v) => typeof v === 'string' && v.trim());
   return typeof first === 'string' ? first.slice(0, 80) : '';
+}
+
+function extractExecutionData(raw: unknown): ToolExecutionData | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const prop = obj.proposal;
+  let proposal: ToolProposal | undefined;
+  if (prop && typeof prop === 'object' && !Array.isArray(prop)) {
+    const p = prop as Record<string, unknown>;
+    if (typeof p.proposalToken === 'string' && p.proposalToken) {
+      proposal = {
+        proposalToken: p.proposalToken,
+        tool: typeof p.tool === 'string' ? p.tool : '',
+        title: typeof p.title === 'string' ? p.title : '待确认写入操作',
+        summary: typeof p.summary === 'string' ? p.summary : '',
+        fields: Array.isArray(p.fields)
+          ? p.fields
+              .filter(
+                (f): f is { label: string; value: string } =>
+                  Boolean(f) &&
+                  typeof f === 'object' &&
+                  typeof (f as { label?: unknown }).label === 'string' &&
+                  typeof (f as { value?: unknown }).value === 'string',
+              )
+          : [],
+      };
+    }
+  }
+  return {
+    status:
+      obj.status === 'confirmed' ||
+      obj.status === 'cancelled' ||
+      obj.status === 'pending_confirm' ||
+      obj.status === 'error' ||
+      obj.status === 'executed'
+        ? obj.status
+        : proposal
+          ? 'pending_confirm'
+          : undefined,
+    proposal,
+    confirmedMessage:
+      typeof obj.confirmedMessage === 'string' ? obj.confirmedMessage : undefined,
+    confirmedAt: typeof obj.confirmedAt === 'number' ? obj.confirmedAt : undefined,
+    errorMessage: typeof obj.errorMessage === 'string' ? obj.errorMessage : undefined,
+  };
 }
 
 const SEARCH_ERROR: Record<string, string> = {
@@ -327,23 +403,185 @@ export function ToolCallCard({
 }
 
 /* ------------------------------------------------------------------ */
-/* 整条回答                                                           */
+/* 客户端与全站工具卡片（含两阶段二次确认写入卡片）                      */
 /* ------------------------------------------------------------------ */
 
-/** 客户端工具（记忆 / 任务 / 笔记 / 时间）的一次调用 */
 export function ClientToolCard({ block }: { block: ToolUseBlock }) {
-  const [open, setOpen] = useState(false);
+  const execData = extractExecutionData(block.result?.data);
+  const proposal = execData?.proposal;
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const open = userOpen ?? Boolean(proposal);
+  const [submitting, setSubmitting] = useState(false);
+  const [localStatus, setLocalStatus] = useState<
+    'pending_confirm' | 'confirmed' | 'cancelled' | 'error' | null
+  >(null);
+  const [localMessage, setLocalMessage] = useState<string>('');
+
   const label = CLIENT_TOOL_LABEL[block.name]?.label ?? block.name;
-  const summary = clientToolSummary(block);
+  const summary = proposal?.summary || clientToolSummary(block);
   const result = block.result;
   const failed = Boolean(result?.is_error);
+
+  const effectiveStatus = localStatus ?? execData?.status ?? 'pending_confirm';
+  const confirmedText = localMessage || execData?.confirmedMessage || '';
+  const errorMessage = localMessage || execData?.errorMessage || '';
+
+  const handleConfirm = async () => {
+    if (!proposal || submitting || effectiveStatus === 'confirmed') return;
+    setSubmitting(true);
+    try {
+      const response = await fetch('/api/assistant/proxy/tools', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'confirm',
+          proposalToken: proposal.proposalToken,
+        }),
+      });
+      let payload: Record<string, unknown> | null = null;
+      try {
+        payload = (await response.json()) as Record<string, unknown>;
+      } catch {
+        payload = null;
+      }
+
+      if (!response.ok || payload?.ok === false) {
+        const errText =
+          (typeof payload?.content === 'string' && payload.content) ||
+          (payload?.error as { message?: string } | undefined)?.message ||
+          `确认失败（HTTP ${response.status}）`;
+        setLocalStatus('error');
+        setLocalMessage(errText);
+        resolveToolProposal(block.id, { status: 'error', errorMessage: errText });
+        toast(errText, 'error');
+        return;
+      }
+
+      const msg =
+        typeof payload?.content === 'string' && payload.content
+          ? payload.content
+          : `已成功执行：${proposal.title}`;
+      setLocalStatus('confirmed');
+      setLocalMessage(msg);
+      resolveToolProposal(block.id, { status: 'confirmed', confirmedMessage: msg });
+      toast('已确认写入全站数据库', 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '网络异常，请稍后重试';
+      setLocalStatus('error');
+      setLocalMessage(msg);
+      toast(msg, 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCancel = () => {
+    if (submitting || effectiveStatus === 'confirmed') return;
+    setLocalStatus('cancelled');
+    setLocalMessage('已取消本次写入操作，未对数据库产生任何改动。');
+    resolveToolProposal(block.id, { status: 'cancelled' });
+  };
+
+  if (proposal) {
+    const isConfirmed = effectiveStatus === 'confirmed';
+    const isCancelled = effectiveStatus === 'cancelled';
+    const isError = effectiveStatus === 'error';
+
+    return (
+      <div
+        className={`tool-card tool-client tool-proposal-card${open ? ' is-open' : ''}${
+          isConfirmed ? ' is-confirmed' : ''
+        }${isCancelled ? ' is-cancelled' : ''}${isError ? ' is-error' : ''}`}
+      >
+        <button
+          type="button"
+          className="tool-head"
+          onClick={() => setUserOpen(!open)}
+          aria-expanded={open}
+        >
+          <span className={`tool-ico ${isConfirmed ? 'tool-ico-confirmed' : 'tool-ico-proposal'}`}>
+            {isConfirmed ? <CheckIcon size={15} /> : <ShieldIcon size={15} />}
+          </span>
+          <span className="tool-name">{proposal.title || label}</span>
+          <span className="tool-meta">{proposal.summary || summary}</span>
+          {isConfirmed ? (
+            <span className="tool-ok">已确认写入</span>
+          ) : isCancelled ? (
+            <span className="tool-pending">已取消</span>
+          ) : isError ? (
+            <span className="tool-error">未完成</span>
+          ) : (
+            <span className="tool-badge-warn">待确认写入</span>
+          )}
+          <ChevronDownIcon size={15} className="tool-chev" />
+        </button>
+
+        {open ? (
+          <div className="tool-body proposal-body">
+            <div className="proposal-sub">
+              请核对以下写入参数，点击「确认执行」后才会真正写入全站数据库。
+            </div>
+
+            {proposal.fields.length > 0 ? (
+              <div className="proposal-fields">
+                {proposal.fields.map((field, idx) => (
+                  <div key={`${field.label}-${idx}`} className="proposal-field-row">
+                    <span className="proposal-field-label">{field.label}</span>
+                    <span className="proposal-field-value">{field.value}</span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            {isConfirmed ? (
+              <div className="proposal-banner proposal-banner-ok">
+                <CheckIcon size={14} />
+                <span>{confirmedText || '已成功写入全站数据库'}</span>
+              </div>
+            ) : isCancelled ? (
+              <div className="proposal-banner proposal-banner-muted">
+                <XIcon size={14} />
+                <span>已取消本次写入操作，未对数据库产生任何改动。</span>
+              </div>
+            ) : (
+              <>
+                {isError && errorMessage ? (
+                  <div className="proposal-banner proposal-banner-err">{errorMessage}</div>
+                ) : null}
+                <div className="proposal-actions">
+                  <button
+                    type="button"
+                    className="proposal-btn proposal-btn-cancel"
+                    onClick={handleCancel}
+                    disabled={submitting}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="proposal-btn proposal-btn-confirm"
+                    onClick={() => void handleConfirm()}
+                    disabled={submitting}
+                  >
+                    <CheckIcon size={14} />
+                    <span>{submitting ? '正在写入…' : '确认执行'}</span>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
 
   return (
     <div className={`tool-card tool-client${open ? ' is-open' : ''}${failed ? ' is-error' : ''}`}>
       <button
         type="button"
         className="tool-head"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => setUserOpen(!open)}
         aria-expanded={open}
       >
         <span className="tool-ico tool-ico-client">
@@ -470,4 +708,3 @@ export function AssistantBlocks({
     </div>
   );
 }
-

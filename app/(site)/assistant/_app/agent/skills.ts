@@ -15,6 +15,7 @@ export interface Skill {
   builtin?: boolean;
   enabled: boolean;
   createdAt: number;
+  updatedAt?: number;
 }
 
 function make(

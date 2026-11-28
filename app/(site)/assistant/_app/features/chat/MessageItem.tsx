@@ -5,6 +5,7 @@ import { AssistantBlocks } from './blocks';
 import {
   continueGeneration,
   editUserMessage,
+  rateAssistantMessage,
   regenerate,
   speakMessage,
   stopStreaming,
@@ -23,6 +24,8 @@ import {
   SparkIcon,
   StopCircleIcon,
   StopIcon,
+  ThumbDownIcon,
+  ThumbUpIcon,
   UserIcon,
   VolumeIcon,
 } from '../../ui/Icons';
@@ -363,6 +366,36 @@ function AssistantMessageInner({
               {speaking ? (tts.phase === 'loading' ? '合成中' : '停止') : '朗读'}
             </span>
           </button>
+          {isAdmin ? (
+            <>
+              <button
+                type="button"
+                className={`msg-feedback-btn${message.feedback === 1 ? ' is-helpful' : ''}`}
+                aria-pressed={message.feedback === 1}
+                aria-label="有帮助"
+                title="标记回答有帮助"
+                onClick={() =>
+                  void rateAssistantMessage(message.id, message.feedback === 1 ? 0 : 1)
+                }
+              >
+                <ThumbUpIcon size={14} />
+                <span>有帮助</span>
+              </button>
+              <button
+                type="button"
+                className={`msg-feedback-btn${message.feedback === -1 ? ' is-unhelpful' : ''}`}
+                aria-pressed={message.feedback === -1}
+                aria-label="需改进"
+                title="标记回答需改进（纳入下次反思复盘）"
+                onClick={() =>
+                  void rateAssistantMessage(message.id, message.feedback === -1 ? 0 : -1)
+                }
+              >
+                <ThumbDownIcon size={14} />
+                <span>需改进</span>
+              </button>
+            </>
+          ) : null}
           {isLast ? (
             <button type="button" onClick={() => void regenerate()} aria-label="重新生成">
               <RefreshIcon size={15} />

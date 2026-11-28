@@ -204,8 +204,13 @@ export default function CommandPalette() {
   }, [open]);
 
   const trimmedQuery = query.trim();
+  const isAiPrefixMode = isAdmin && /^[?？]/.test(trimmedQuery);
+  const aiPrefixPrompt = isAiPrefixMode ? trimmedQuery.replace(/^[?？]\s*/, "").trim() : "";
   const shouldLiveSearch =
-    open && trimmedQuery.length >= 2 && trimmedQuery !== GARDEN_PASSWORD;
+    open &&
+    !isAiPrefixMode &&
+    trimmedQuery.length >= 2 &&
+    trimmedQuery !== GARDEN_PASSWORD;
 
   // 220ms 防抖实时跨模块检索预览
   useEffect(() => {
@@ -279,6 +284,44 @@ export default function CommandPalette() {
 
     const result: PaletteItem[] = [];
 
+    // 管理员专属：? 前缀直达私人 AI 副驾提问
+    if (isAiPrefixMode) {
+      if (aiPrefixPrompt) {
+        result.push({
+          id: `ai-prefix-ask-${aiPrefixPrompt}`,
+          group: "私人 AI 副驾",
+          title: `向私人 AI 副驾提问："${aiPrefixPrompt}"`,
+          subtitle: "回车唤起右侧 Copilot 抽屉并结合全站数据立即回答",
+          badge: "AI 提问 ↵",
+          icon: Sparkles,
+          accent: "sky",
+          onSelect: () => {
+            closePalette();
+            window.dispatchEvent(
+              new CustomEvent("open-ai-copilot", {
+                detail: { prompt: aiPrefixPrompt, autoSend: true },
+              }),
+            );
+          },
+        });
+      } else {
+        result.push({
+          id: "ai-prefix-guide",
+          group: "私人 AI 副驾",
+          title: "继续输入问题，回车直达私人 AI 副驾…",
+          subtitle: "例如：?分析本月餐饮支出 / ?解读当前持仓盈亏 / ?记一笔午饭 38 元微信",
+          badge: "Ctrl+J",
+          icon: Sparkles,
+          accent: "sky",
+          onSelect: () => {
+            closePalette();
+            window.dispatchEvent(new CustomEvent("open-ai-copilot"));
+          },
+        });
+      }
+      return result;
+    }
+
     // 彩蛋口令提示
     if (trimmedQuery === GARDEN_PASSWORD) {
       result.push({
@@ -309,6 +352,26 @@ export default function CommandPalette() {
         accent: "indigo",
         onSelect: () => navigate(`/search?q=${encodeURIComponent(trimmedQuery)}`),
       });
+
+      if (isAdmin) {
+        result.push({
+          id: `ai-direct-ask-${trimmedQuery}`,
+          group: "全站检索",
+          title: `让私人 AI 副驾解答 "${trimmedQuery}"`,
+          subtitle: "唤起右侧 Copilot 抽屉并发送该指令（提示：输入 ? 开头可置顶直达）",
+          badge: "Ctrl+J",
+          icon: Sparkles,
+          accent: "sky",
+          onSelect: () => {
+            closePalette();
+            window.dispatchEvent(
+              new CustomEvent("open-ai-copilot", {
+                detail: { prompt: trimmedQuery, autoSend: true },
+              }),
+            );
+          },
+        });
+      }
     }
 
     // 实时预览结果（>= 2 字符）
@@ -408,6 +471,20 @@ export default function CommandPalette() {
 
     if (isAdmin) {
       const adminActions: PaletteItem[] = [
+        {
+          id: "admin-copilot-drawer",
+          group: "管理员快捷指令",
+          title: "唤醒私人 AI 助理 (Ctrl+J)",
+          subtitle: "打开右侧全站感知 Copilot 抽屉（输入 ? 前缀可直接提问）",
+          badge: "Ctrl+J",
+          icon: Sparkles,
+          accent: "sky",
+          keywords: "ai copilot assistant 私人助理 副驾 智能 问答 记账 解读 ctrl+j",
+          onSelect: () => {
+            closePalette();
+            window.dispatchEvent(new CustomEvent("open-ai-copilot"));
+          },
+        },
         {
           id: "admin-dashboard",
           group: "管理员快捷指令",
@@ -511,6 +588,8 @@ export default function CommandPalette() {
     return result;
   }, [
     trimmedQuery,
+    isAiPrefixMode,
+    aiPrefixPrompt,
     shouldLiveSearch,
     postHits,
     crossGroups,
@@ -635,7 +714,11 @@ export default function CommandPalette() {
                   }
                 }}
                 onKeyDown={handleInputKeyDown}
-                placeholder="输入页面、文章、书影音、股票名称或快捷指令…"
+                placeholder={
+                  isAdmin
+                    ? "输入页面、内容，或以 ? 开头向私人 AI 副驾提问…"
+                    : "输入页面、文章、书影音、股票名称或快捷指令…"
+                }
                 aria-label="搜索命令或全站内容"
                 autoComplete="off"
                 spellCheck={false}

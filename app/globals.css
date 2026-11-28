@@ -307,3 +307,225 @@ nav {
     opacity: 1;
   }
 }
+
+/* ========== 全局外观工作台（Appearance Workbench）语义化规则 ========== */
+
+/* 1. 字号缩放（基于根 rem 比例，全站平滑响应） */
+html[data-ui-scale="sm"] {
+  font-size: 15px;
+}
+
+html[data-ui-scale="md"] {
+  font-size: 16px;
+}
+
+html[data-ui-scale="lg"] {
+  font-size: 17px;
+}
+
+/* 2. 字体风格（现代无衬线 / 人文衬线 / 极客等宽） */
+html[data-ui-font="sans"] body {
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+    "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei",
+    sans-serif;
+}
+
+html[data-ui-font="serif"] body {
+  font-family: "Songti SC", "STSong", "Source Han Serif SC", "Noto Serif SC",
+    Georgia, Cambria, "Times New Roman", serif;
+}
+
+html[data-ui-font="mono"] body {
+  font-family: var(--font-geist-mono, ui-monospace), SFMono-Regular, Menlo,
+    Monaco, Consolas, "Liberation Mono", "PingFang SC", "Microsoft YaHei",
+    monospace;
+}
+
+/* 3. 圆角规格（终端锐利 / 均衡圆润 / 温润卡片） */
+html[data-ui-radius="sharp"] {
+  --radius-md: 0.25rem;
+  --radius-lg: 0.3rem;
+  --radius-xl: 0.375rem;
+  --radius-2xl: 0.5rem;
+  --radius-3xl: 0.625rem;
+}
+
+html[data-ui-radius="sharp"] .glass-card {
+  border-radius: 8px;
+}
+
+html[data-ui-radius="sharp"] .glass-button,
+html[data-ui-radius="sharp"] .glass-input {
+  border-radius: 6px;
+}
+
+html[data-ui-radius="soft"] {
+  --radius-md: 0.5rem;
+  --radius-lg: 0.75rem;
+  --radius-xl: 1rem;
+  --radius-2xl: 1.375rem;
+  --radius-3xl: 1.875rem;
+}
+
+html[data-ui-radius="soft"] .glass-card {
+  border-radius: 24px;
+}
+
+html[data-ui-radius="soft"] .glass-button,
+html[data-ui-radius="soft"] .glass-input {
+  border-radius: 16px;
+}
+
+/* 4. 主题点缀色（映射语义变量与全站主点缀色阶，兼容 6 套主题与深浅模式） */
+:root,
+html[data-ui-accent="sky"] {
+  --ui-accent: #0284c7;
+  --ui-accent-bright: #38bdf8;
+}
+
+html[data-ui-accent="emerald"] {
+  --ui-accent: #059669;
+  --ui-accent-bright: #34d399;
+  --color-sky-50: var(--color-emerald-50);
+  --color-sky-100: var(--color-emerald-100);
+  --color-sky-200: var(--color-emerald-200);
+  --color-sky-300: var(--color-emerald-300);
+  --color-sky-400: var(--color-emerald-400);
+  --color-sky-500: var(--color-emerald-500);
+  --color-sky-600: var(--color-emerald-600);
+  --color-sky-700: var(--color-emerald-700);
+  --color-sky-800: var(--color-emerald-800);
+  --color-sky-900: var(--color-emerald-900);
+}
+
+html[data-ui-accent="amber"] {
+  --ui-accent: #d97706;
+  --ui-accent-bright: #fbbf24;
+  --color-sky-50: var(--color-amber-50);
+  --color-sky-100: var(--color-amber-100);
+  --color-sky-200: var(--color-amber-200);
+  --color-sky-300: var(--color-amber-300);
+  --color-sky-400: var(--color-amber-400);
+  --color-sky-500: var(--color-amber-500);
+  --color-sky-600: var(--color-amber-600);
+  --color-sky-700: var(--color-amber-700);
+  --color-sky-800: var(--color-amber-800);
+  --color-sky-900: var(--color-amber-900);
+}
+
+html[data-ui-accent="indigo"] {
+  --ui-accent: #4f46e5;
+  --ui-accent-bright: #818cf8;
+  --color-sky-50: var(--color-indigo-50);
+  --color-sky-100: var(--color-indigo-100);
+  --color-sky-200: var(--color-indigo-200);
+  --color-sky-300: var(--color-indigo-300);
+  --color-sky-400: var(--color-indigo-400);
+  --color-sky-500: var(--color-indigo-500);
+  --color-sky-600: var(--color-indigo-600);
+  --color-sky-700: var(--color-indigo-700);
+  --color-sky-800: var(--color-indigo-800);
+  --color-sky-900: var(--color-indigo-900);
+}
+
+html[data-ui-accent="rose"] {
+  --ui-accent: #e11d48;
+  --ui-accent-bright: #fb7185;
+  --color-sky-50: var(--color-rose-50);
+  --color-sky-100: var(--color-rose-100);
+  --color-sky-200: var(--color-rose-200);
+  --color-sky-300: var(--color-rose-300);
+  --color-sky-400: var(--color-rose-400);
+  --color-sky-500: var(--color-rose-500);
+  --color-sky-600: var(--color-rose-600);
+  --color-sky-700: var(--color-rose-700);
+  --color-sky-800: var(--color-rose-800);
+  --color-sky-900: var(--color-rose-900);
+}
+
+html[data-ui-accent="slate"] {
+  --ui-accent: #475569;
+  --ui-accent-bright: #94a3b8;
+  --color-sky-50: var(--color-slate-50);
+  --color-sky-100: var(--color-slate-100);
+  --color-sky-200: var(--color-slate-200);
+  --color-sky-300: var(--color-slate-300);
+  --color-sky-400: var(--color-slate-400);
+  --color-sky-500: var(--color-slate-500);
+  --color-sky-600: var(--color-slate-600);
+  --color-sky-700: var(--color-slate-700);
+  --color-sky-800: var(--color-slate-800);
+  --color-sky-900: var(--color-slate-900);
+}
+
+html[data-ui-accent] .glass-input:focus {
+  border-color: color-mix(in oklab, var(--ui-accent) 55%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--ui-accent) 14%, transparent);
+}
+
+html.dark[data-ui-accent] .glass-input:focus {
+  border-color: color-mix(in oklab, var(--ui-accent-bright) 58%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--ui-accent-bright) 16%, transparent);
+}
+
+html[data-ui-accent] ::-webkit-scrollbar-thumb {
+  background: color-mix(in oklab, var(--ui-accent) 30%, transparent);
+}
+
+html[data-ui-accent] ::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in oklab, var(--ui-accent) 72%, transparent);
+}
+
+/* 5. 宣纸微肌理与护眼色温遮罩层（未开启时 display:none 零 GPU 合成开销） */
+.ui-paper-grain {
+  display: none;
+}
+
+html[data-ui-grain="on"] .ui-paper-grain {
+  display: block;
+}
+
+.ui-eyecare-overlay {
+  display: none;
+}
+
+html[data-ui-eyecare="warm"] .ui-eyecare-overlay {
+  display: block;
+  background-color: rgba(255, 196, 120, 0.085);
+  mix-blend-mode: multiply;
+}
+
+html.dark[data-ui-eyecare="warm"] .ui-eyecare-overlay {
+  background-color: rgba(251, 191, 36, 0.045);
+  mix-blend-mode: normal;
+}
+
+html[data-ui-eyecare="sepia"] .ui-eyecare-overlay {
+  display: block;
+  background-color: rgba(214, 172, 108, 0.145);
+  mix-blend-mode: multiply;
+}
+
+html.dark[data-ui-eyecare="sepia"] .ui-eyecare-overlay {
+  background-color: rgba(217, 169, 94, 0.075);
+  mix-blend-mode: normal;
+}
+
+/* 6. 减弱动画（停止背景渐变流动与多余过渡动画） */
+html[data-ui-motion="reduced"] .gradient-background {
+  animation: none !important;
+}
+
+html[data-ui-motion="reduced"] #welcome-screen {
+  display: none !important;
+}
+
+html[data-ui-motion="reduced"] *,
+html[data-ui-motion="reduced"] *::before,
+html[data-ui-motion="reduced"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+

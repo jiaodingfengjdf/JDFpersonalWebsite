@@ -181,14 +181,14 @@ export interface ServerToolUseBlock {
   kind?: ToolKind;
 }
 
-/** 客户端工具调用（我们自己执行的工具，如 remember / add_task）。 */
+/** 客户端工具调用（我们自己执行的工具，如 remember / add_task / 全站读写工具）。 */
 export interface ToolUseBlock {
   type: 'tool_use';
   id: string;
   name: string;
   input: Record<string, unknown>;
-  /** 本地执行结果，仅用于 UI 展示；回传服务端前会被剥掉。 */
-  result?: { content: string; is_error?: boolean };
+  /** 本地执行结果，仅用于 UI 展示（含二次确认卡片 proposal 数据）；回传服务端前会被剥掉。 */
+  result?: { content: string; is_error?: boolean; data?: unknown };
 }
 
 /** 客户端工具结果，放在 user 消息里回传。 */
@@ -468,6 +468,10 @@ export interface ChatMessage {
   /** 隐藏消息：只用于承载 tool_result，不在 UI 里显示。 */
   hidden?: boolean;
   model?: string;
+  /** 站长对本轮回答的评价反馈：1 有帮助 / -1 需改进 / 0 未评价 */
+  feedback?: -1 | 0 | 1;
+  /** 关联的 Muse 轨迹 ID */
+  trajectoryId?: string;
 }
 
 export interface Conversation {

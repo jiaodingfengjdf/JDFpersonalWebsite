@@ -91,11 +91,33 @@ export interface ToolSchema {
   };
 }
 
+export interface ToolProposalField {
+  label: string;
+  value: string;
+}
+
+export interface ToolProposal {
+  proposalToken: string;
+  tool: string;
+  title: string;
+  summary: string;
+  fields: ToolProposalField[];
+}
+
+export interface ToolExecutionData {
+  status?: 'executed' | 'pending_confirm' | 'confirmed' | 'cancelled' | 'error';
+  proposal?: ToolProposal;
+  confirmedMessage?: string;
+  confirmedAt?: number;
+  errorMessage?: string;
+  result?: unknown;
+}
+
 export interface ToolResult {
   ok: boolean;
   /** 回传给模型的文本（tool_result.content） */
   content: string;
-  /** 给 UI 展示的结构化结果 */
+  /** 给 UI 展示的结构化结果（如二次确认 proposal 卡片数据） */
   data?: unknown;
 }
 

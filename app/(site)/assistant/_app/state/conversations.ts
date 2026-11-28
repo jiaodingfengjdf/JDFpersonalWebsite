@@ -69,6 +69,10 @@ export interface ConversationDeps {
   toast: (text: string, kind?: 'info' | 'error' | 'success') => void;
   /** 切会话前先停掉正在生成的那条流。 */
   stopStreaming: () => void;
+  /** 站长态跨端漫游钩子：有实质内容的会话落盘后触发防抖上云。 */
+  onConversationSaved?: (conv: Conversation) => void;
+  /** 站长态跨端漫游钩子：删除会话后记录软删除上云。 */
+  onConversationDeleted?: (id: string) => void;
 }
 
 export interface ConversationApi {
@@ -96,6 +100,9 @@ export function createConversations(deps: ConversationDeps): ConversationApi {
     const index = upsertIndex(deps.getState().index, conv);
     deps.setState({ index });
     await kvSet(INDEX_KEY, index);
+    if (conv.messages.length > 0 || conv.titled) {
+      deps.onConversationSaved?.(conv);
+    }
   };
 
   const startNewConversation = async (): Promise<void> => {
@@ -130,6 +137,7 @@ export function createConversations(deps: ConversationDeps): ConversationApi {
     const index = deps.getState().index.filter((c) => c.id !== id);
     deps.setState({ index });
     await kvSet(INDEX_KEY, index);
+    deps.onConversationDeleted?.(id);
     if (deps.getState().conversation?.id !== id) return;
 
     const nextId = index[0]?.id;

@@ -3,7 +3,8 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Loader2, Plus, X } from "lucide-react";
+import { ArrowUp, Loader2, Plus, Sparkles, X } from "lucide-react";
+import { useAIContext } from "@/components/ai/AIContextProvider";
 import { ledgerDate, parseLedgerDate } from "@/lib/ledger-date";
 import { describeSiteAdminError, siteAdminRequest } from "@/lib/site-admin-request";
 import type {
@@ -21,7 +22,9 @@ export default function LedgerQuickEntryClient({
   categories: LedgerCategory[];
 }) {
   const router = useRouter();
+  const { isAdmin, setPageContext, openCopilot } = useAIContext();
   const [open, setOpen] = useState(false);
+  const [aiPrompt, setAiPrompt] = useState("");
   const [kind, setKind] = useState<LedgerKind>("expense");
   const [amount, setAmount] = useState("");
   const [accountId, setAccountId] = useState<string>(() =>
@@ -39,6 +42,40 @@ export default function LedgerQuickEntryClient({
     () => categories.filter((category) => category.kind === kind),
     [categories, kind],
   );
+
+  // 向 AI 副驾同步当前可用账户与分类元数据，便于 ledger_add_transaction 精准匹配
+  useEffect(() => {
+    if (!isAdmin) return;
+    setPageContext({
+      pageType: "ledger",
+      title: "个人收支账本",
+      summary: `当前共有 ${accounts.length} 个资金账户、${categories.length} 个收支分类。`,
+      meta: {
+        accounts: accounts.map((acc) => ({
+          id: acc.id,
+          name: acc.name,
+          currency: acc.currency,
+          balance: acc.balance,
+        })),
+        categories: categories.map((cat) => ({
+          id: cat.id,
+          name: cat.name,
+          kind: cat.kind,
+        })),
+      },
+    });
+  }, [isAdmin, accounts, categories, setPageContext]);
+
+  function handleAiQuickLedger(rawText: string) {
+    const text = rawText.trim();
+    if (!text) return;
+    setAiPrompt("");
+    setOpen(false);
+    openCopilot({
+      prompt: `请根据以下一句话记账描述，自动匹配最合适的账户与分类并立即调用 ledger_add_transaction 生成待确认记账卡片：「${text}」`,
+      autoSend: true,
+    });
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -130,6 +167,35 @@ export default function LedgerQuickEntryClient({
 
   return (
     <>
+      {isAdmin && (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            handleAiQuickLedger(aiPrompt);
+          }}
+          className="inline-flex h-8 items-center gap-1.5 rounded-full border border-sky-500/30 bg-white/70 pl-3 pr-1.5 text-xs backdrop-blur-md transition focus-within:border-sky-500 dark:border-sky-400/25 dark:bg-slate-800/70"
+        >
+          <Sparkles className="h-3.5 w-3.5 shrink-0 text-sky-500" />
+          <input
+            type="text"
+            value={aiPrompt}
+            onChange={(event) => setAiPrompt(event.target.value)}
+            placeholder="AI 一句话记账：如 午饭麦当劳 38 元 微信"
+            aria-label="AI 一句话记账"
+            className="w-44 bg-transparent text-xs text-slate-700 placeholder:text-slate-400 focus:outline-none sm:w-60 dark:text-slate-100 dark:placeholder:text-slate-400"
+          />
+          {aiPrompt.trim() ? (
+            <button
+              type="submit"
+              aria-label="唤醒 AI 解析记账"
+              className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-sky-500 text-white transition hover:bg-sky-600 cursor-pointer"
+            >
+              <ArrowUp className="h-3 w-3" />
+            </button>
+          ) : null}
+        </form>
+      )}
+
       <button
         type="button"
         onClick={openModal}
@@ -166,6 +232,33 @@ export default function LedgerQuickEntryClient({
                 <X className="h-4 w-4" />
               </button>
             </div>
+
+            {isAdmin && (
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  handleAiQuickLedger(aiPrompt);
+                }}
+                className="mb-3.5 flex items-center gap-2 rounded-xl border border-sky-500/25 bg-sky-500/8 px-3 py-2 dark:border-sky-400/20 dark:bg-sky-400/10"
+              >
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-sky-500" />
+                <input
+                  type="text"
+                  value={aiPrompt}
+                  onChange={(event) => setAiPrompt(event.target.value)}
+                  placeholder='AI 一句话记账：如 "午饭麦当劳 38 元 微信" 回车'
+                  aria-label="弹窗内 AI 一句话记账"
+                  className="min-w-0 flex-1 bg-transparent text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-400"
+                />
+                <button
+                  type="submit"
+                  disabled={!aiPrompt.trim()}
+                  className="shrink-0 rounded-full bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-sky-500 disabled:opacity-40 cursor-pointer"
+                >
+                  AI 解析
+                </button>
+              </form>
+            )}
 
             <form onSubmit={handleSubmit} className="space-y-3.5 text-sm">
               {error ? (

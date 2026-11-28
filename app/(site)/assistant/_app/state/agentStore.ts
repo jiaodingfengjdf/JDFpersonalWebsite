@@ -29,10 +29,22 @@ export const AGENT_KEYS = {
   skills: 'agent:skills',
 } as const;
 
+export interface AgentSyncDelta {
+  memories?: Memory[];
+  deletedMemoryIds?: string[];
+  tasks?: AgentTask[];
+  deletedTaskIds?: string[];
+  notes?: AgentNote[];
+  deletedNoteIds?: string[];
+  skills?: Skill[];
+  deletedSkillIds?: string[];
+}
+
 export interface AgentDeps {
   getState: () => AppState;
   setState: (patch: Partial<AppState> | ((s: AppState) => Partial<AppState>)) => void;
   toast: (text: string, kind?: 'info' | 'error' | 'success') => void;
+  onSyncDelta?: (delta: AgentSyncDelta) => void;
 }
 
 /** 任务可改字段（子任务勾选也走这里）。 */
@@ -172,6 +184,7 @@ export function createAgentStore(deps: AgentDeps): AgentApi {
     };
     deps.setState((s) => ({ memories: [memory, ...s.memories] }));
     persist();
+    deps.onSyncDelta?.({ memories: [memory] });
     return memory;
   };
 
@@ -182,6 +195,7 @@ export function createAgentStore(deps: AgentDeps): AgentApi {
   const deleteMemory = (id: string): void => {
     deps.setState((s) => ({ memories: s.memories.filter((m) => m.id !== id) }));
     persist();
+    deps.onSyncDelta?.({ deletedMemoryIds: [id] });
   };
 
   const addTask = (input: { title: string; notes?: string; dueAt?: number }): AgentTask => {
@@ -198,6 +212,7 @@ export function createAgentStore(deps: AgentDeps): AgentApi {
     };
     deps.setState((s) => ({ tasks: [task, ...s.tasks] }));
     persist();
+    deps.onSyncDelta?.({ tasks: [task] });
     return task;
   };
 
@@ -208,6 +223,7 @@ export function createAgentStore(deps: AgentDeps): AgentApi {
     const updated: AgentTask = { ...existing, ...patch, updatedAt: Date.now() };
     deps.setState((s) => ({ tasks: s.tasks.map((t) => (t.id === id ? updated : t)) }));
     persist();
+    deps.onSyncDelta?.({ tasks: [updated] });
     return updated;
   };
 
@@ -231,12 +247,17 @@ export function createAgentStore(deps: AgentDeps): AgentApi {
 
   const toggleSkill = (id: string): void => {
     const state = deps.getState();
+    const now = Date.now();
+    let changed: Skill | null = null;
     deps.setState({
-      skills: state.skills.map((skill) =>
-        skill.id === id ? { ...skill, enabled: !skill.enabled } : skill,
-      ),
+      skills: state.skills.map((skill) => {
+        if (skill.id !== id) return skill;
+        changed = { ...skill, enabled: !skill.enabled, updatedAt: now };
+        return changed;
+      }),
     });
     persist();
+    if (changed) deps.onSyncDelta?.({ skills: [changed] });
   };
 
   const deleteSkill = (id: string): void => {
@@ -248,15 +269,20 @@ export function createAgentStore(deps: AgentDeps): AgentApi {
     }
     deps.setState({ skills: state.skills.filter((skill) => skill.id !== id) });
     persist();
+    deps.onSyncDelta?.({ deletedSkillIds: [id] });
   };
 
   const installSkills = (ids: string[]): number => {
     const state = deps.getState();
     const have = new Set(state.skills.map((skill) => skill.id));
-    const missing = BUILTIN_SKILLS.filter((skill) => ids.includes(skill.id) && !have.has(skill.id));
+    const now = Date.now();
+    const missing = BUILTIN_SKILLS.filter((skill) => ids.includes(skill.id) && !have.has(skill.id)).map(
+      (skill) => ({ ...skill, updatedAt: now }),
+    );
     if (missing.length === 0) return 0;
     deps.setState({ skills: [...state.skills, ...missing] });
     persist();
+    deps.onSyncDelta?.({ skills: missing });
     return missing.length;
   };
 
@@ -271,9 +297,11 @@ export function createAgentStore(deps: AgentDeps): AgentApi {
       steps: input.steps.trim().slice(0, 1200),
       enabled: true,
       createdAt: now,
+      updatedAt: now,
     };
     deps.setState({ skills: [...state.skills, skill] });
     persist();
+    deps.onSyncDelta?.({ skills: [skill] });
     return skill;
   };
 
@@ -289,12 +317,14 @@ export function createAgentStore(deps: AgentDeps): AgentApi {
     };
     deps.setState((s) => ({ notes: [note, ...s.notes] }));
     persist();
+    deps.onSyncDelta?.({ notes: [note] });
     return note;
   };
 
   const deleteNote = (id: string): void => {
     deps.setState((s) => ({ notes: s.notes.filter((n) => n.id !== id) }));
     persist();
+    deps.onSyncDelta?.({ deletedNoteIds: [id] });
   };
 
   const searchMemoriesLocal = (query: string, limit = 8): Memory[] => {
@@ -307,12 +337,18 @@ export function createAgentStore(deps: AgentDeps): AgentApi {
 
     if (scored.length > 0) {
       const hitIds = new Set(scored.map((item) => item.memory.id));
+      const now = Date.now();
+      const touched: Memory[] = [];
       deps.setState((s) => ({
-        memories: s.memories.map((m) =>
-          hitIds.has(m.id) ? { ...m, hits: m.hits + 1, lastUsedAt: Date.now() } : m,
-        ),
+        memories: s.memories.map((m) => {
+          if (!hitIds.has(m.id)) return m;
+          const nextMem: Memory = { ...m, hits: m.hits + 1, lastUsedAt: now, updatedAt: now };
+          touched.push(nextMem);
+          return nextMem;
+        }),
       }));
       persist();
+      if (touched.length > 0) deps.onSyncDelta?.({ memories: touched });
     }
     return scored.map((item) => item.memory);
   };

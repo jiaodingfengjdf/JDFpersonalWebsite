@@ -23,6 +23,7 @@ import { likePost, reportPostView, type PostDetail } from "@/lib/api";
 import ReadingProgress from "@/components/ui/ReadingProgress";
 import { useToast } from "@/components/providers/ToastProvider";
 import { bypassImageOptimization } from "@/lib/image";
+import PostInlineAI from "@/components/ai/PostInlineAI";
 
 const PostComments = dynamic(() => import("@/components/posts/PostComments"), {
   ssr: false,
@@ -453,7 +454,21 @@ export default function PostDetailClient({
               <Eye className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               {post.views} 次浏览
             </span>
-            <div className="flex items-center gap-3 sm:ml-auto">
+            <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 sm:ml-auto">
+              <PostInlineAI
+                post={{
+                  id: post.id,
+                  slug: post.slug,
+                  title: post.title,
+                  description: post.description,
+                  category: post.category,
+                  tags: post.tags,
+                  word_count: post.word_count,
+                }}
+                contentHtml={contentHtml}
+                contentRef={contentRef}
+              />
+
               <button
                 type="button"
                 onClick={handleLike}

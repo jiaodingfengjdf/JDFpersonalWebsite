@@ -3,23 +3,50 @@ import { NextRequest } from "next/server";
 
 const mockLoadRuntime = vi.fn();
 const mockGetAdminSession = vi.fn();
+const mockListServerToolSchemas = vi.fn();
+const mockExecuteServerTool = vi.fn();
+const mockConfirmServerTool = vi.fn();
+const mockGetCloudState = vi.fn();
+const mockSyncCloudState = vi.fn();
+const mockHandleMuseProxy = vi.fn();
+const mockHandleMemosAdmin = vi.fn();
+const mockHandleReportsAdmin = vi.fn();
 
 vi.mock("@/server/modules/assistant", () => ({
   loadAssistantRuntimeConfig: (...args: unknown[]) => mockLoadRuntime(...args),
+  listServerToolSchemas: (...args: unknown[]) => mockListServerToolSchemas(...args),
+  executeServerTool: (...args: unknown[]) => mockExecuteServerTool(...args),
+  confirmServerTool: (...args: unknown[]) => mockConfirmServerTool(...args),
+  getCloudState: (...args: unknown[]) => mockGetCloudState(...args),
+  syncCloudState: (...args: unknown[]) => mockSyncCloudState(...args),
+  handleMuseProxyRequest: (...args: unknown[]) => mockHandleMuseProxy(...args),
+}));
+
+vi.mock("@/server/modules/market/memos", () => ({
+  handleMemosAdminAction: (...args: unknown[]) => mockHandleMemosAdmin(...args),
+}));
+
+vi.mock("@/server/modules/reports", () => ({
+  handleReportsAdminAction: (...args: unknown[]) => mockHandleReportsAdmin(...args),
 }));
 
 vi.mock("@/server/auth/guard", () => ({
   getAdminSession: (...args: unknown[]) => mockGetAdminSession(...args),
 }));
 
-import { POST } from "./route";
+import { GET, POST } from "./route";
 
-describe("POST /api/assistant/proxy/[...path]", () => {
+describe("/api/assistant/proxy/[...path]", () => {
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
     mockLoadRuntime.mockReset();
     mockGetAdminSession.mockReset();
+    mockListServerToolSchemas.mockReset();
+    mockExecuteServerTool.mockReset();
+    mockConfirmServerTool.mockReset();
+    mockGetCloudState.mockReset();
+    mockSyncCloudState.mockReset();
     mockGetAdminSession.mockResolvedValue({ id: 1, username: "admin" });
   });
 
@@ -52,7 +79,7 @@ describe("POST /api/assistant/proxy/[...path]", () => {
     expect(noOriginRes.status).toBe(403);
   });
 
-  it("rejects anonymous non-admin callers with 401", async () => {
+  it("rejects anonymous non-admin callers with 401 across messages, tools, and sync", async () => {
     mockGetAdminSession.mockResolvedValue(null);
 
     const req = new NextRequest("http://localhost:3000/api/assistant/proxy/messages", {
@@ -69,6 +96,10 @@ describe("POST /api/assistant/proxy/[...path]", () => {
     expect(res.status).toBe(401);
     const data = await res.json();
     expect(data.error?.code).toBe("unauthorized");
+
+    const syncGetReq = new NextRequest("http://localhost:3000/api/assistant/proxy/sync");
+    const syncGetRes = await GET(syncGetReq, { params: Promise.resolve({ path: ["sync"] }) });
+    expect(syncGetRes.status).toBe(401);
   });
 
   it("returns 400 when DeepSeek API key is not configured on server", async () => {
@@ -175,5 +206,110 @@ describe("POST /api/assistant/proxy/[...path]", () => {
     expect(url).toBe("https://grsai.dakka.com.cn/v1/api/generate");
     const hdrs = new Headers(init.headers);
     expect(hdrs.get("authorization")).toBe("Bearer sk-secret-image-8888");
+  });
+
+  it("serves GET/POST /api/assistant/proxy/tools for schema listing, tool execution, and two-phase confirm", async () => {
+    mockListServerToolSchemas.mockReturnValue([
+      { name: "site_overview", description: "overview", input_schema: { type: "object", properties: {} }, write: false },
+    ]);
+
+    const getReq = new NextRequest("http://localhost:3000/api/assistant/proxy/tools");
+    const getRes = await GET(getReq, { params: Promise.resolve({ path: ["tools"] }) });
+    expect(getRes.status).toBe(200);
+    expect(await getRes.json()).toEqual({
+      tools: [
+        { name: "site_overview", description: "overview", input_schema: { type: "object", properties: {} }, write: false },
+      ],
+    });
+
+    mockExecuteServerTool.mockResolvedValue({
+      ok: true,
+      status: "pending_confirm",
+      content: "待确认",
+      proposal: {
+        proposalToken: "tok_123",
+        tool: "moment_publish",
+        title: "发布说说",
+        summary: "测试说说",
+        fields: [],
+      },
+    });
+
+    const callReq = new NextRequest("http://localhost:3000/api/assistant/proxy/tools", {
+      method: "POST",
+      headers: {
+        origin: "http://localhost:3000",
+        host: "localhost:3000",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ name: "moment_publish", input: { content: "测试说说" } }),
+    });
+    const callRes = await POST(callReq, { params: Promise.resolve({ path: ["tools"] }) });
+    expect(callRes.status).toBe(200);
+    expect(mockExecuteServerTool).toHaveBeenCalledWith(
+      { mode: "call", name: "moment_publish", input: { content: "测试说说" } },
+      { id: 1, username: "admin" },
+    );
+
+    mockConfirmServerTool.mockResolvedValue({
+      ok: true,
+      status: "confirmed",
+      content: "已成功执行：说说已发布",
+    });
+
+    const confirmReq = new NextRequest("http://localhost:3000/api/assistant/proxy/tools", {
+      method: "POST",
+      headers: {
+        origin: "http://localhost:3000",
+        host: "localhost:3000",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ mode: "confirm", proposalToken: "tok_123" }),
+    });
+    const confirmRes = await POST(confirmReq, { params: Promise.resolve({ path: ["tools"] }) });
+    expect(confirmRes.status).toBe(200);
+    expect(mockConfirmServerTool).toHaveBeenCalledWith("tok_123", { id: 1, username: "admin" });
+  });
+
+  it("serves GET/POST /api/assistant/proxy/sync for admin cloud roaming", async () => {
+    mockGetCloudState.mockResolvedValue({
+      conversations: [],
+      memories: [],
+      tasks: [],
+      notes: [],
+      skills: [],
+      syncedAt: 1700000000000,
+    });
+
+    const getReq = new NextRequest("http://localhost:3000/api/assistant/proxy/sync");
+    const getRes = await GET(getReq, { params: Promise.resolve({ path: ["sync"] }) });
+    expect(getRes.status).toBe(200);
+    expect(await getRes.json()).toMatchObject({ syncedAt: 1700000000000 });
+
+    mockSyncCloudState.mockResolvedValue({
+      ok: true,
+      conversations: [{ id: "c1", title: "同步测试" }],
+      memories: [],
+      tasks: [],
+      notes: [],
+      skills: [],
+      syncedAt: 1700000000500,
+    });
+
+    const postReq = new NextRequest("http://localhost:3000/api/assistant/proxy/sync", {
+      method: "POST",
+      headers: {
+        origin: "http://localhost:3000",
+        host: "localhost:3000",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        conversations: [{ id: "c1", title: "同步测试", createdAt: 1, updatedAt: 2, messages: [] }],
+      }),
+    });
+    const postRes = await POST(postReq, { params: Promise.resolve({ path: ["sync"] }) });
+    expect(postRes.status).toBe(200);
+    expect(mockSyncCloudState).toHaveBeenCalledTimes(1);
+    expect(await postRes.json()).toMatchObject({ ok: true, syncedAt: 1700000000500 });
   });
 });
