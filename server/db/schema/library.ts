@@ -1,4 +1,4 @@
-import { index, integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { index, integer, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import { createdAt, updatedAt } from "./columns";
 
 /** 书架：小说（EPUB/TXT），后续可扩展到漫画（CBZ） */
@@ -42,3 +42,25 @@ export const libraryProgress = sqliteTable("library_progress", {
   updatedAt: updatedAt().notNull(),
   location: text("location").notNull().default(""),
 });
+
+/** 分块持久化存储书籍（EPUB/TXT ≤50MB）与封面，绕过 Serverless 4.5MB 请求上限与只读文件系统 */
+export const libraryBlobChunk = sqliteTable(
+  "library_blob_chunk",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    blobKey: text("blob_key").notNull(),
+    chunkIndex: integer("chunk_index").notNull(),
+    byteOffset: integer("byte_offset").notNull().default(0),
+    byteLength: integer("byte_length").notNull().default(0),
+    totalBytes: integer("total_bytes").notNull().default(0),
+    encoding: text("encoding").notNull().default("raw"),
+    contentType: text("content_type").notNull().default("application/octet-stream"),
+    dataB64: text("data_b64").notNull(),
+    committed: integer("committed").notNull().default(0),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("idx_library_blob_key_chunk").on(t.blobKey, t.chunkIndex),
+    index("idx_library_blob_committed_created").on(t.committed, t.createdAt),
+  ],
+);

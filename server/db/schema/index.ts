@@ -20,7 +20,7 @@ export { ledgerAccount, ledgerBudget, ledgerCategory, ledgerTxn } from "./ledger
 export { marketAlert, marketSnapshot, marketWatch } from "./market";
 export { feedItem, feedSource } from "./feed";
 export { nbaGame, nbaTeam } from "./nba";
-export { libraryBook, libraryProgress } from "./library";
+export { libraryBlobChunk, libraryBook, libraryProgress } from "./library";
 export { podcastEpisode, podcastShow } from "./podcast";
 export { watchItem } from "./watch";
 export { gameItem } from "./game";

@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { formatBytes } from "@/lib/format";
+import { uploadBookClient, uploadCoverClient } from "@/lib/library-upload-client";
 import { describeSiteAdminError, siteAdminRequest } from "@/lib/site-admin-request";
 import {
   BOOK_CATEGORIES,
@@ -196,6 +197,8 @@ export function UploadBookModal({
   const [note, setNote] = useState("");
   const [dragging, setDragging] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [uploadStage, setUploadStage] = useState<string>("");
+  const [uploadPct, setUploadPct] = useState<number>(0);
   const [error, setError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -276,27 +279,33 @@ export function UploadBookModal({
     }
 
     setSubmitting(true);
+    setUploadPct(0);
+    setUploadStage("准备上传…");
     setError(null);
     try {
-      const body = new FormData();
-      body.append("file", bookFile);
-      body.append("title", trimmedTitle);
-      if (author.trim()) body.append("author", author.trim());
-      if (category.trim()) body.append("category", category.trim());
-      body.append("status", status);
-      if (coverFile) body.append("cover", coverFile);
-      else if (trimmedCoverUrl) body.append("cover", trimmedCoverUrl);
-      if (note.trim()) body.append("note", note.trim());
-
-      const created = await siteAdminRequest<{ id: number; totalUnits: number }>(
-        "/api/admin/library/upload",
-        { method: "POST", body },
+      const created = await uploadBookClient({
+        file: bookFile,
+        title: trimmedTitle,
+        author: author.trim() || undefined,
+        category: category.trim() || undefined,
+        status,
+        note: note.trim() || undefined,
+        coverFile,
+        coverUrl: !coverFile && trimmedCoverUrl ? trimmedCoverUrl : undefined,
+        onProgress: (pct, text) => {
+          setUploadPct(pct);
+          setUploadStage(text);
+        },
+      });
+      onSuccess(
+        `已上传《${trimmedTitle}》${created.totalUnits > 0 ? `（共 ${created.totalUnits} 节/章）` : ""}`,
       );
-      onSuccess(`已上传《${trimmedTitle}》（共 ${created.totalUnits} 节/章）`);
     } catch (reason) {
       setError(describeSiteAdminError(reason));
     } finally {
       setSubmitting(false);
+      setUploadStage("");
+      setUploadPct(0);
     }
   }
 
@@ -578,6 +587,21 @@ export function UploadBookModal({
             />
           </div>
 
+          {submitting && uploadStage ? (
+            <div className="space-y-1.5 rounded-xl border border-sky-200/80 bg-sky-50/70 px-3.5 py-2.5 dark:border-sky-500/25 dark:bg-sky-950/35">
+              <div className="flex items-center justify-between text-xs text-sky-700 dark:text-sky-300">
+                <span>{uploadStage}</span>
+                <span className="tabular-nums font-medium">{uploadPct}%</span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-sky-200/70 dark:bg-slate-800">
+                <div
+                  className="h-full rounded-full bg-sky-500 transition-all duration-200"
+                  style={{ width: `${Math.max(4, uploadPct)}%` }}
+                />
+              </div>
+            </div>
+          ) : null}
+
           <div className="flex items-center justify-end gap-2 border-t border-slate-200/70 pt-3.5 dark:border-white/10">
             <button
               type="button"
@@ -593,7 +617,7 @@ export function UploadBookModal({
               className="inline-flex items-center gap-1.5 rounded-full bg-sky-600 px-5 py-2 text-xs font-medium text-white shadow-sm transition hover:bg-sky-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 disabled:opacity-60"
             >
               {submitting ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : null}
-              {submitting ? "正在上传…" : "上传并入库"}
+              {submitting ? uploadStage || "正在上传…" : "上传并入库"}
             </button>
           </div>
         </form>
@@ -679,13 +703,7 @@ export function EditBookModal({
     try {
       let finalCover = trimmedCoverUrl;
       if (coverFile) {
-        const body = new FormData();
-        body.append("file", coverFile);
-        body.append("bookId", String(book.id));
-        const uploaded = await siteAdminRequest<{ url: string }>("/api/admin/library/cover", {
-          method: "POST",
-          body,
-        });
+        const uploaded = await uploadCoverClient({ file: coverFile, bookId: book.id });
         finalCover = uploaded.url;
       }
 

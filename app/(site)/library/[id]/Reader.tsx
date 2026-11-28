@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import type { Book, Location, NavItem, Rendition } from "epubjs";
 import AsyncState from "@/components/site/AsyncState";
+import { fetchBookBytesClient } from "@/lib/library-upload-client";
 import { describeSiteAdminError, siteAdminRequest } from "@/lib/site-admin-request";
 import type { BookStatus, LibraryBookView } from "@/server/modules/library/contracts";
 import { splitChapters } from "@/lib/library-chapters";
@@ -579,11 +580,15 @@ export default function Reader({
         if (book.format !== "epub" && book.format !== "txt") {
           throw new Error("此格式暂不支持在线阅读。");
         }
-        const response = await fetch(book.file_url, { signal: controller.signal });
-        if (!response.ok) throw new Error("书籍文件无法读取，请重试或重新上传。");
+        const rawBytes = await fetchBookBytesClient(
+          book.file_url,
+          book.bytes,
+          controller.signal,
+        );
 
         if (book.format === "txt") {
-          const parts = splitChapters(await response.text());
+          const text = new TextDecoder("utf-8").decode(rawBytes);
+          const parts = splitChapters(text);
           if (!parts.length) throw new Error("这份 TXT 没有可阅读的内容。");
           if (controller.signal.aborted) return;
           const unit = Math.min(start.unit, parts.length - 1);
@@ -605,13 +610,10 @@ export default function Reader({
           setProgress(initial);
           setCurrentHref(String(unit));
         } else {
-          const [{ default: openEpub }, bytes] = await Promise.all([
-            import("epubjs"),
-            response.arrayBuffer(),
-          ]);
+          const { default: openEpub } = await import("epubjs");
           if (controller.signal.aborted || !viewerRef.current) return;
           epub = openEpub();
-          await epub.open(bytes, "binary");
+          await epub.open(rawBytes, "binary");
           if (controller.signal.aborted) return;
           let sections = 0;
           epub.spine.each(() => {

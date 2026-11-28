@@ -7,7 +7,7 @@ import { assertWritable } from "@/server/http/write-guard";
 import { bookInput } from "@/server/modules/library/contracts";
 import { getLibraryService } from "@/server/modules/library";
 import { getUploadRoot } from "@/server/storage";
-import { removeBookUpload } from "@/server/storage/books";
+import { removeBookUpload, removeCoverUpload } from "@/server/storage/books";
 
 export const dynamic = "force-dynamic";
 
@@ -57,8 +57,13 @@ export async function DELETE(
       const service = getLibraryService();
       const book = await service.get(id);
       const result = await service.remove(id);
-      await removeBookUpload(getUploadRoot(), book.file_url)
+      const root = getUploadRoot();
+      await removeBookUpload(root, book.file_url)
         .catch((error) => console.error("Failed to remove book upload", error));
+      if (book.cover) {
+        await removeCoverUpload(root, book.cover)
+          .catch((error) => console.error("Failed to remove cover upload", error));
+      }
       return result;
     },
     { request },

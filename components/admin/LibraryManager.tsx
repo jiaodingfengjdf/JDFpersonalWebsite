@@ -6,6 +6,8 @@ import AdminError from "./AdminError";
 import AdminPageHeader from "./AdminPageHeader";
 import { useConfirm } from "./ConfirmProvider";
 import { adminRequest, describeAdminError } from "./admin-api";
+import { uploadBookClient, uploadCoverClient } from "@/lib/library-upload-client";
+import { describeSiteAdminError } from "@/lib/site-admin-request";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -83,6 +85,7 @@ export default function LibraryManager() {
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{ pct: number; text: string } | null>(null);
   const [author, setAuthor] = useState("");
   const [category, setCategory] = useState("");
   const [coverFile, setCoverFile] = useState<File | null>(null);
@@ -137,25 +140,28 @@ export default function LibraryManager() {
 
   async function upload(file: File) {
     setUploading(true);
+    setError(null);
     setMessage(null);
+    setUploadProgress({ pct: 0, text: "准备上传…" });
     try {
-      const body = new FormData();
-      body.append("file", file);
-      if (author.trim()) body.append("author", author.trim());
-      if (category.trim()) body.append("category", category.trim());
-      if (coverFile) body.append("cover", coverFile);
-      else if (coverUrlInput.trim()) body.append("cover", coverUrlInput.trim());
-      const created = await adminRequest<{ id: number; totalUnits: number }>(
-        "/api/admin/library/upload",
-        { method: "POST", body },
+      const created = await uploadBookClient({
+        file,
+        author: author.trim() || undefined,
+        category: category.trim() || undefined,
+        coverFile,
+        coverUrl: !coverFile && coverUrlInput.trim() ? coverUrlInput.trim() : undefined,
+        onProgress: (pct, text) => setUploadProgress({ pct, text }),
+      });
+      setMessage(
+        `上传成功：《${file.name}》${created.totalUnits > 0 ? `，${created.totalUnits} 个章节` : ""}`,
       );
-      setMessage(`上传成功：《${file.name}》，${created.totalUnits} 个章节`);
       clearPickedCover();
       await load();
     } catch (reason) {
-      setError(describeAdminError(reason));
+      setError(describeSiteAdminError(reason));
     } finally {
       setUploading(false);
+      setUploadProgress(null);
     }
   }
 
@@ -191,17 +197,11 @@ export default function LibraryManager() {
     setCoverBusy(true);
     setError(null);
     try {
-      const body = new FormData();
-      body.append("file", file);
-      body.append("bookId", String(book.id));
-      const result = await adminRequest<{ url: string }>("/api/admin/library/cover", {
-        method: "POST",
-        body,
-      });
+      const result = await uploadCoverClient({ file, bookId: book.id });
       setBooks((prev) => prev.map((item) => (item.id === book.id ? { ...item, cover: result.url } : item)));
       setMessage(`《${book.title}》封面已更新`);
     } catch (reason) {
-      setError(describeAdminError(reason));
+      setError(describeSiteAdminError(reason));
     } finally {
       setCoverBusy(false);
     }
@@ -317,7 +317,11 @@ export default function LibraryManager() {
           </div>
           <label className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-slate-300/80 px-4 py-2 text-sm hover:bg-slate-100 dark:border-white/10 dark:hover:bg-slate-800">
             <Upload className="h-4 w-4" />
-            {uploading ? "上传中…" : "选择 EPUB / TXT"}
+            {uploading
+              ? uploadProgress
+                ? `${uploadProgress.text}`
+                : "上传中…"
+              : "选择 EPUB / TXT"}
             <input
               type="file"
               accept=".epub,.txt"
@@ -330,7 +334,18 @@ export default function LibraryManager() {
               }}
             />
           </label>
-          <p className="text-xs text-slate-500 dark:text-slate-400">书名取文件名，TXT 会按「第X章」自动分章；封面 JPG/PNG/WebP ≤5MB。</p>
+          {uploading && uploadProgress && (
+            <div className="w-full space-y-1 pt-1">
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                <div
+                  className="h-full rounded-full bg-sky-500 transition-all duration-200"
+                  style={{ width: `${Math.max(4, uploadProgress.pct)}%` }}
+                />
+              </div>
+              <p className="text-xs text-sky-600 dark:text-sky-400">{uploadProgress.text}</p>
+            </div>
+          )}
+          <p className="text-xs text-slate-500 dark:text-slate-400">书名取文件名，TXT 会按「第X章」自动分章（支持自动分片直传，≤50MB）；封面 JPG/PNG/WebP ≤5MB。</p>
         </div>
       </Card>
 
